@@ -35,6 +35,17 @@ class Scheduler(private val context: Context) {
             .putExtra(TaskReceiver.EXTRA_ID, taskId),
     )
 
+    /** Утренняя сводка: сегодня + просроченное. Ставится на ближайшие 8:00. */
+    fun setMorningDigest(at: Long) = setExact(at, morningIntent())
+
+    fun cancelMorningDigest() = alarmManager.cancel(morningIntent())
+
+    private fun morningIntent(): PendingIntent = broadcast(
+        Intent(context, TaskReceiver::class.java)
+            .setAction(TaskReceiver.ACTION_MORNING)
+            .setData("dptasker://morning".toUri()),
+    )
+
     private fun setExact(at: Long, operation: PendingIntent) {
         if (canScheduleExact()) {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
