@@ -1,0 +1,40 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Если проект загружен в репозиторий архивом — распаковать и закоммитить.
+      - name: Unpack
+        run: |
+          if [ -f DP_Tasker.zip ]; then
+            unzip -o DP_Tasker.zip -x '.github/*'
+            rm DP_Tasker.zip
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add -A
+            git commit -m "Перенос раздела задач из DP_Clock"
+            git push
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android SDK
+        run: bash tools/setup-android-sdk.sh
+      - name: Test and build
+        run: bash gradlew --console=plain :core:model:test :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DP_Tasker-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
