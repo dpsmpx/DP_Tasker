@@ -1,6 +1,7 @@
 package com.dpsmpx.dptasker
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -19,7 +20,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.platform.LocalContext
+import com.dpsmpx.dptasker.model.QuickAdd
+import com.dpsmpx.dptasker.model.Task
+import com.dpsmpx.dptasker.model.TaskLevel
 import com.dpsmpx.dptasker.ui.AppRoot
+import java.time.LocalDate
+import java.time.LocalTime
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -34,6 +41,7 @@ class MainActivity : ComponentActivity() {
         }
         val graph = TaskerApp.graph(this)
         persistLater { graph.repository.rescheduleAll() }
+        handleShareIntent(intent)
         setContent {
             val context = LocalContext.current
             val prefs by graph.settings.state.collectAsStateWithLifecycle()
@@ -63,5 +71,34 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = colors) { AppRoot() }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    /** Текст из «Поделиться» → задача (срок сегодня, если в тексте нет даты). */
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val source = if (subject.isNotEmpty() && !text.startsWith(subject)) "$subject\n$text" else text
+        val quick = QuickAdd.parse(source.lineSequence().first().take(Task.MAX_TITLE), LocalDate.now(), LocalTime.now(), defaultToday = true)
+        val note = if (source.lines().size > 1) source.substringAfter('\n').take(Task.MAX_NOTE) else ""
+        val task = Task(
+            id = UUID.randomUUID().toString(),
+            title = quick.title,
+            note = note,
+            date = quick.date,
+            time = quick.time,
+            reminder = if (quick.time != null) 0 else null,
+            urgency = if (quick.urgent) TaskLevel.HIGH else TaskLevel.NONE,
+        )
+        persistLater { TaskerApp.graph(this).repository.saveTask(task) }
+        // Чтобы повторный share в singleTask не создал дубликат
+        intent.action = null
     }
 }
