@@ -22,11 +22,33 @@ class Notifier(private val context: Context) {
             listOf(
                 NotificationChannel(CHANNEL_TASK_REMINDERS, text(R.string.channel_task_reminders), NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel(CHANNEL_TASK_NUDGES, text(R.string.channel_task_nudges), NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_MORNING, text(R.string.channel_morning), NotificationManager.IMPORTANCE_DEFAULT),
             ),
         )
     }
 
-    /** Напоминание своей задачи: название, срок, «Сделано». */
+    /** Утром: сколько на сегодня и сколько просрочено, список коротких названий. */
+    fun morningDigest(today: List<Task>, overdue: List<Task>) {
+        val lines = buildList {
+            if (overdue.isNotEmpty()) add(context.getString(R.string.morning_overdue, overdue.size) + ": " + overdue.take(5).joinToString { it.title })
+            if (today.isNotEmpty()) add(context.getString(R.string.morning_today, today.size) + ": " + today.take(5).joinToString { it.title })
+        }
+        if (lines.isEmpty()) return
+        show(
+            ID_MORNING,
+            Notification.Builder(context, CHANNEL_MORNING)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(text(R.string.morning_title))
+                .setContentText(lines.first())
+                .setStyle(Notification.BigTextStyle().bigText(lines.joinToString("\n")))
+                .setContentIntent(openApp())
+                .setAutoCancel(true)
+                .build(),
+            tag = "morning",
+        )
+    }
+
+    /** Напоминание своей задачи: название, срок, «Сделано», «Через час», «Завтра». */
     fun taskReminder(task: Task) {
         val due = listOfNotNull(
             task.date?.let { TimeText.date(context, it) },
@@ -41,6 +63,8 @@ class Notifier(private val context: Context) {
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setContentIntent(openApp())
                 .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task.id)))
+                .addAction(action(text(R.string.notif_snooze_hour), broadcast(TaskReceiver.ACTION_SNOOZE_HOUR, task.id)))
+                .addAction(action(text(R.string.notif_snooze_tomorrow), broadcast(TaskReceiver.ACTION_SNOOZE_TOMORROW, task.id)))
                 .setAutoCancel(true)
                 .build(),
             tag = "task:${task.id}",
@@ -90,7 +114,9 @@ class Notifier(private val context: Context) {
 
     private companion object {
         const val ID_TASK = 9
+        const val ID_MORNING = 10
         const val CHANNEL_TASK_REMINDERS = "task-reminders"
         const val CHANNEL_TASK_NUDGES = "task-nudges"
+        const val CHANNEL_MORNING = "morning-digest"
     }
 }
