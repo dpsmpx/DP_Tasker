@@ -92,13 +92,46 @@ interface TaskDao {
     suspend fun deleteMarksOf(taskId: String)
 }
 
-@Database(entities = [TaskEntity::class, TaskMarkEntity::class], version = 1, exportSchema = true)
+@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class], version = 1, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
+    abstract fun goals(): GoalDao
 
     companion object {
         /** Хранилище устройства: напоминания ставятся и до первой разблокировки. */
         fun open(context: Context): TaskDatabase =
-            Room.databaseBuilder(context.createDeviceProtectedStorageContext(), TaskDatabase::class.java, "dptasker.db").build()
+            Room.databaseBuilder(context.createDeviceProtectedStorageContext(), TaskDatabase::class.java, "tasker.db").fallbackToDestructiveMigration(dropAllTables = true).build()
     }
+}
+
+/** Цель; [deadline] — день (epochDay). */
+@Entity(tableName = "goal")
+data class GoalEntity(@PrimaryKey val id: String, val title: String, val deadline: Long?, val createdAt: Long)
+
+/** Задача относится не больше чем к одной цели. */
+@Entity(tableName = "goal_link")
+data class GoalLinkEntity(@PrimaryKey val taskId: String, val goalId: String)
+
+@Dao
+interface GoalDao {
+    @Query("SELECT * FROM goal ORDER BY createdAt")
+    fun goals(): Flow<List<GoalEntity>>
+
+    @Query("SELECT * FROM goal_link")
+    fun links(): Flow<List<GoalLinkEntity>>
+
+    @Upsert
+    suspend fun save(goal: GoalEntity)
+
+    @Upsert
+    suspend fun link(link: GoalLinkEntity)
+
+    @Query("DELETE FROM goal_link WHERE taskId = :taskId")
+    suspend fun unlink(taskId: String)
+
+    @Query("DELETE FROM goal_link WHERE goalId = :id")
+    suspend fun unlinkGoal(id: String)
+
+    @Query("DELETE FROM goal WHERE id = :id")
+    suspend fun delete(id: String)
 }

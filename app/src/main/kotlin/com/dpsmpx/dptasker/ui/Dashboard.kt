@@ -1,0 +1,217 @@
+package com.dpsmpx.dptasker.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.dpsmpx.dptasker.TaskerApp
+import com.dpsmpx.dptasker.model.Progress
+import com.dpsmpx.dptasker.model.QuickAdd
+import com.dpsmpx.dptasker.model.Task
+import com.dpsmpx.dptasker.model.TaskLevel
+import com.dpsmpx.dptasker.persistLater
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.TextStyle
+import java.util.Locale
+import java.util.UUID
+
+@Composable
+fun TodayHeader(tasks: List<Task>, progress: Progress) {
+    val left = tasks.count { task -> !task.done && !task.permanent && task.date?.let { it <= progress.today } == true }
+    val done = progress.on(progress.today)
+    val total = done + left
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            val title = when {
+                total == 0 -> "На сегодня дел нет"
+                left == 0 -> "Всё на сегодня сделано 🎉"
+                else -> "Сегодня: $done из $total"
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            LinearProgressIndicator(
+                progress = { if (total == 0) 0f else done.toFloat() / total },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            )
+            if (progress.streak > 0) Text("🔥 Дней подряд: ${progress.streak}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun QuickAddBar(onAdded: () -> Unit = {}) {
+    val graph = TaskerApp.graph(LocalContext.current)
+    var text by rememberSaveable { mutableStateOf("") }
+    fun add() {
+        if (text.isBlank()) return
+        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now())
+        text = ""
+        val task = Task(
+            id = UUID.randomUUID().toString(),
+            title = quick.title,
+            date = quick.date,
+            time = quick.time,
+            reminder = if (quick.time != null) 0 else null,
+            urgency = if (quick.urgent) TaskLevel.HIGH else TaskLevel.NONE,
+        )
+        persistLater { graph.repository.saveTask(task) }
+        onAdded()
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        placeholder = { Text("Быстро: позвонить завтра в 18:00") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { add() }),
+        trailingIcon = { IconButton(onClick = { add() }) { Icon(AppIcons.Add, contentDescription = "Добавить") } },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+fun StatsTab(tasks: List<Task>, progress: Progress) {
+    val today = progress.today
+    val open = tasks.filter { !it.done && !it.permanent }
+    val locale = Locale.forLanguageTag("ru")
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val numbers = listOf(
+                    "Сегодня" to progress.on(today),
+                    "7 дней" to progress.lastDays(7).sumOf { it.second },
+                    "Серия" to progress.streak,
+                    "Рекорд" to progress.bestStreak,
+                )
+                for ((label, value) in numbers) {
+                    Card(Modifier.weight(1f)) {
+                        Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("$value", style = MaterialTheme.typography.headlineSmall)
+                            Text(label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Section("Сделано за 14 дней") { Columns(progress.lastDays(14).map { "${it.first.dayOfMonth}" to it.second }) }
+        }
+        item { Section("Активность за 16 недель") { Heatmap(progress) } }
+        item {
+            Section("По дням недели") {
+                Columns(
+                    DayOfWeek.entries.map { day ->
+                        day.getDisplayName(TextStyle.SHORT, locale) to progress.perDay.filterKeys { it.dayOfWeek == day }.values.sum()
+                    },
+                )
+            }
+        }
+        item {
+            Section("Открытые задачи") {
+                val rows = listOf(
+                    "Просрочено" to open.count { task -> task.date?.let { it < today } == true },
+                    "Сегодня" to open.count { it.date == today },
+                    "Позже" to open.count { task -> task.date?.let { it > today } == true },
+                    "Без срока" to open.count { it.date == null },
+                )
+                for ((label, value) in rows) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.width(104.dp))
+                        LinearProgressIndicator(
+                            progress = { if (open.isEmpty()) 0f else value.toFloat() / open.size },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("  $value")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Columns(data: List<Pair<String, Int>>) {
+    val max = data.maxOf { it.second }.coerceAtLeast(1)
+    Row(Modifier.fillMaxWidth().height(140.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for ((label, value) in data) {
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (value > 0) "$value" else "", style = MaterialTheme.typography.labelSmall)
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                    Box(
+                        Modifier.fillMaxWidth().fillMaxHeight(value.toFloat() / max)
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp)),
+                    )
+                }
+                Text(label, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Heatmap(progress: Progress) {
+    val start = progress.today.with(DayOfWeek.MONDAY).minusWeeks(15)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (week in 0L..15L) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (day in 0L..6L) {
+                    val date = start.plusWeeks(week).plusDays(day)
+                    val count = progress.on(date)
+                    val color = when {
+                        date > progress.today -> Color.Transparent
+                        count == 0 -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.primary.copy(alpha = (0.25f + count * 0.15f).coerceAtMost(1f))
+                    }
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(color, RoundedCornerShape(3.dp)))
+                }
+            }
+        }
+    }
+}

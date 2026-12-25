@@ -7,6 +7,7 @@ import com.dpsmpx.dptasker.data.TaskRepository
 import com.dpsmpx.dptasker.platform.Notifier
 import com.dpsmpx.dptasker.platform.Scheduler
 import com.dpsmpx.dptasker.platform.Settings
+import com.dpsmpx.dptasker.platform.TaskWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,13 +17,17 @@ import kotlinx.coroutines.launch
 class AppGraph(context: Context) {
     val settings = Settings(context)
     val notifier = Notifier(context)
-    val repository = TaskRepository(context, TaskDatabase.open(context), Scheduler(context), notifier, settings)
+    private val database = TaskDatabase.open(context)
+    val goals = database.goals()
+    val repository = TaskRepository(context, database, Scheduler(context), notifier, settings)
 }
 
 class TaskerApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        graph(this).notifier.createChannels()
+        val graph = graph(this)
+        graph.notifier.createChannels()
+        scope.launch { graph.repository.tasks.collect { TaskWidget.update(this@TaskerApp, it) } }
     }
 
     companion object {

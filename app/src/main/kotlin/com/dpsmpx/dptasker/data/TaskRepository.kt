@@ -128,6 +128,8 @@ class TaskRepository(
     /** Вернуть сделанную задачу в работу. */
     suspend fun reopenTask(id: String) = locked {
         val task = dao.task(id)?.toModel()?.takeIf { it.done } ?: return@locked
+        // Снятое «сделано» не должно оставаться в статистике.
+        dao.marksOf(id).filter { it.at == task.doneAt }.forEach { dao.deleteMark(it.id) }
         saveTaskLocked(task.copy(done = false, doneAt = null))
     }
 

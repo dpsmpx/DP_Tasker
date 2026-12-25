@@ -7,17 +7,12 @@ import java.time.LocalTime
 data class TaskBackup(val tasks: List<Task> = emptyList(), val marks: List<TaskMark> = emptyList())
 
 class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
-    enum class Reason { NOT_BACKUP, NEWER_FORMAT, BROKEN }
+    enum class Reason { NOT_BACKUP, BROKEN }
 }
 
-/**
- * Файл переноса задач: JSON с полями «tasks» и «taskMarks» — те же, что у DP_Clock,
- * поэтому экспорт DP_Clock читается здесь (остальные его разделы пропускаются).
- */
+/** Файл экспорта задач. */
 object TaskBackupFormat {
     const val APP = "DP_Tasker"
-    private const val DP_CLOCK = "DP_Clock"
-    const val VERSION = 1
     const val MIME = "application/json"
     const val MAX_BYTES = 4 * 1024 * 1024
 
@@ -26,7 +21,6 @@ object TaskBackupFormat {
     fun encode(backup: TaskBackup, exportedAt: Instant): String = Json.write(
         linkedMapOf(
             "app" to APP,
-            "format" to VERSION,
             "exportedAt" to exportedAt.toString(),
             "tasks" to backup.tasks.map(::taskMap),
             "taskMarks" to backup.marks.map(::markMap),
@@ -39,13 +33,9 @@ object TaskBackupFormat {
         } catch (e: IllegalArgumentException) {
             throw BackupException(BackupException.Reason.NOT_BACKUP, "не JSON: ${e.message}", e)
         }
-        if (root !is Map<*, *> || (root["app"] != APP && root["app"] != DP_CLOCK)) {
+        if (root !is Map<*, *> || root["app"] != APP) {
             throw BackupException(BackupException.Reason.NOT_BACKUP, "чужой файл")
         }
-        val format = root["format"] as? Long ?: throw BackupException(BackupException.Reason.BROKEN, "нет \"format\"")
-        // У DP_Clock форматы 1 и 2 отличаются только будильниками.
-        val newest = if (root["app"] == DP_CLOCK) 2 else VERSION
-        if (format > newest) throw BackupException(BackupException.Reason.NEWER_FORMAT, "формат $format")
         return try {
             val o = Obj(root, "")
             TaskBackup(

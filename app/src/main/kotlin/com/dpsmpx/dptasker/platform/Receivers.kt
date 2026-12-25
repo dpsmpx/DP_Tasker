@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.dpsmpx.dptasker.TaskerApp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Напоминание, тихое напоминание и кнопка «Сделано» из уведомления. */
@@ -22,6 +23,7 @@ class TaskReceiver : BroadcastReceiver() {
                         graph.notifier.cancelTaskReminder(id)
                     }
                 }
+                TaskWidget.update(context, graph.repository.tasks.first())
             } finally {
                 result.finish()
             }

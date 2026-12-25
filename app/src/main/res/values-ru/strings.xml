@@ -8,7 +8,7 @@
     <string name="done">Готово</string>
     <string name="export_tasks">Экспорт задач в файл</string>
     <string name="file_failed">Не удалось обработать файл</string>
-    <string name="import_tasks">Импорт из файла (DP Tasker или DP Clock)</string>
+    <string name="import_tasks">Импорт задач из файла</string>
     <string name="input_dial">Циферблат</string>
     <string name="input_keyboard">Ввести цифрами</string>
     <string name="less_of">%1$s: меньше</string>
@@ -140,4 +140,5 @@
         <item quantity="many">Отмечено %1$d раз</item>
         <item quantity="other">Отмечено %1$d раза</item>
     </plurals>
+    <string name="tasks_tab_stats">Графики</string>
 </resources>

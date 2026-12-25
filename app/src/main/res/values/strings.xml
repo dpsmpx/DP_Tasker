@@ -8,7 +8,7 @@
     <string name="done">Done</string>
     <string name="export_tasks">Export tasks to file</string>
     <string name="file_failed">Could not process the file</string>
-    <string name="import_tasks">Import from file (DP Tasker or DP Clock)</string>
+    <string name="import_tasks">Import tasks from file</string>
     <string name="input_dial">Use the dial</string>
     <string name="input_keyboard">Type the time</string>
     <string name="less_of">%1$s: less</string>
@@ -126,4 +126,5 @@
         <item quantity="one">Done %1$d time</item>
         <item quantity="other">Done %1$d times</item>
     </plurals>
+    <string name="tasks_tab_stats">Charts</string>
 </resources>

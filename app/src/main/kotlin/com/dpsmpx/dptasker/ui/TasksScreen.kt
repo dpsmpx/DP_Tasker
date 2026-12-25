@@ -27,7 +27,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
+import com.dpsmpx.dptasker.model.Progress
+import java.time.ZoneId
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -97,20 +99,22 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            PrimaryTabRow(selectedTabIndex = tabs.indexOf(tab)) {
+            PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(tab), edgePadding = 0.dp) {
                 for (item in tabs) Tab(selected = tab == item, onClick = { chosenTab = item }, text = { Text(stringResource(item.title)) })
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.tasks_search)) },
-                    leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                if (tab != TasksTab.BOARD) {
-                    SortMenu(if (tab == TasksTab.ALL) allSort else permanentSort, advanced) { sort -> if (tab == TasksTab.ALL) allSort = sort else permanentSort = sort }
+            run {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(R.string.tasks_search)) },
+                        leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (tab != TasksTab.BOARD) {
+                        SortMenu(if (tab == TasksTab.ALL) allSort else permanentSort, advanced) { sort -> if (tab == TasksTab.ALL) allSort = sort else permanentSort = sort }
+                    }
                 }
             }
             if (loaded == null || loadedMarks == null) return@Column
@@ -158,15 +162,18 @@ private fun sortName(sort: TaskSort): Int = when (sort) {
 }
 
 /** Отметить «сделано»; у постоянной — «Отмечено · Отменить»: отметка снимается. */
-private fun markDone(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, snackbar: SnackbarHostState, task: Task) {
+internal fun markDone(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, snackbar: SnackbarHostState, task: Task) {
     val repository = TaskerApp.graph(context).repository
     val resources = context.resources
     scope.launch {
         val mark = persist { repository.completeTask(task.id) } ?: return@launch
-        if (!task.permanent) return@launch
         snackbar.currentSnackbarData?.dismiss()
         val result = snackbar.showSnackbar(resources.getString(R.string.tasks_marked, task.title), resources.getString(R.string.undo), duration = SnackbarDuration.Short)
-        if (result == SnackbarResult.ActionPerformed) persist { repository.deleteMark(mark.id) }
+        if (result == SnackbarResult.ActionPerformed) persist {
+            repository.deleteMark(mark.id)
+            // Разовой и повторяющейся вернуть прежний срок и состояние.
+            if (!task.permanent) repository.saveTask(task)
+        }
     }
 }
 
@@ -349,7 +356,7 @@ internal fun GroupTitle(text: String) {
  * сколько прошло с прошлой отметки (выбор автора), дольше обычного — красным.
  */
 @Composable
-private fun TaskRow(
+internal fun TaskRow(
     task: Task,
     depth: Int,
     all: List<Task>,
@@ -365,6 +372,8 @@ private fun TaskRow(
     val resources = LocalResources.current
     val repository = TaskerApp.graph(context).repository
     val advanced = rememberTasksAdvanced()
+    // 0 — компактно, 1 — обычно, 2 — просторно; кнопка отметки всегда 48 dp.
+    val density = TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle().value.density
     val overdue = !task.done && !task.permanent && task.date?.let { it < today } == true
     val late = stats != null && TaskHistory.late(stats, now)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = (depth * 20).dp)) {
@@ -381,12 +390,12 @@ private fun TaskRow(
                 contentDescription = stringResource(if (task.done) R.string.tasks_mark_open else R.string.tasks_mark_done, task.title),
             )
         }
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+        Column(Modifier.weight(1f).padding(vertical = listOf(0, 6, 14)[density.coerceIn(0, 2)].dp)) {
             Text(
                 task.title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (task.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = if (density == 0) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val lastAt = stats?.last
@@ -410,7 +419,7 @@ private fun TaskRow(
                 if (task.inCalendar) resources.getString(R.string.tasks_in_calendar) else null,
             ).joinToString(" · ")
             if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-            if (task.note.isNotBlank()) Text(task.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (density != 0 && task.note.isNotBlank()) Text(task.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

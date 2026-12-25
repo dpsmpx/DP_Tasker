@@ -15,12 +15,4 @@ class TaskBackupTest {
         )
         assertEquals(backup, TaskBackupFormat.decode(TaskBackupFormat.encode(backup, Instant.EPOCH)))
     }
-
-    @Test
-    fun readsDpClockExport() {
-        val text = """{"app":"DP_Clock","format":2,"alarms":[{"x":1}],"tasks":[{"id":"a","title":"Полить","permanent":true}],"taskMarks":[{"id":"m","taskId":"a","at":7}]}"""
-        val read = TaskBackupFormat.decode(text)
-        assertEquals("Полить", read.tasks.single().title)
-        assertEquals(7L, read.marks.single().at)
-    }
 }

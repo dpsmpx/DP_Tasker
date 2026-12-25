@@ -1,6 +1,20 @@
 package com.dpsmpx.dptasker.ui
 
 import android.widget.Toast
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dpsmpx.dptasker.model.Progress
+import java.time.ZoneId
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -10,17 +24,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,27 +51,73 @@ import com.dpsmpx.dptasker.persistLater
 import java.time.Instant
 import java.time.LocalDate
 
+private enum class Screen(val title: String, val icon: ImageVector) {
+    TODAY("Сегодня", AppIcons.Clock),
+    TASKS("Задачи", AppIcons.TaskOpen),
+    GOALS("Цели", AppIcons.TaskDone),
+    STATS("Графики", AppIcons.Sort),
+    SETTINGS("Настройки", AppIcons.Settings),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppRoot() {
     val snackbar = remember { SnackbarHostState() }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val graph = TaskerApp.graph(LocalContext.current)
+    val start = remember { Screen.valueOf(graph.settings.state.value.order.first()) }
+    val prefs by graph.settings.state.collectAsStateWithLifecycle()
+    var screen by rememberSaveable { mutableStateOf(start) }
+    BackHandler(enabled = screen != start) { screen = start }
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.app_name)) },
-                actions = { IconButton(onClick = { settingsOpen = true }) { Icon(AppIcons.Settings, contentDescription = stringResource(R.string.settings)) } },
-            )
+        topBar = { TopAppBar(title = { Text(screen.title) }) },
+        bottomBar = {
+            NavigationBar {
+                for (item in prefs.order.map { Screen.valueOf(it) } + Screen.SETTINGS) {
+                    NavigationBarItem(
+                        selected = screen == item,
+                        onClick = { screen = item },
+                        icon = { Icon(item.icon, contentDescription = null) },
+                        label = { Text(item.title) },
+                    )
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.padding(padding).consumeWindowInsets(padding)) { TasksScreen(snackbar) }
+        Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
+            when (screen) {
+                Screen.TODAY -> TodayScreen(snackbar)
+                Screen.TASKS -> TasksScreen(snackbar)
+                Screen.STATS -> StatsScreen()
+                Screen.GOALS -> GoalsScreen()
+                Screen.SETTINGS -> SettingsScreen()
+            }
+        }
     }
-    if (settingsOpen) SettingsDialog { settingsOpen = false }
 }
 
 @Composable
-private fun SettingsDialog(onDismiss: () -> Unit) {
+private fun StatsScreen() {
+    val repository = TaskerApp.graph(LocalContext.current).repository
+    val tasks by repository.tasks.collectAsStateWithLifecycle(emptyList())
+    val marks by repository.marks.collectAsStateWithLifecycle(emptyList())
+    StatsTab(tasks, Progress.of(marks, rememberToday(), ZoneId.systemDefault()))
+}
+
+@Composable
+private fun Choice(title: String, options: List<String>, selected: Int, onChange: (Int) -> Unit) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text(title)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEachIndexed { index, name ->
+                FilterChip(selected = index == selected, onClick = { onChange(index) }, label = { Text(name) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen() {
     val context = LocalContext.current.applicationContext
     val graph = TaskerApp.graph(context)
     val advanced = rememberTasksAdvanced()
@@ -91,25 +148,33 @@ private fun SettingsDialog(onDismiss: () -> Unit) {
             )
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->
-                    graph.settings.update { it.copy(advanced = on) }
-                }
-                Item(R.string.tasks_calendar) {
-                    // Сброс выбора и новый выбор: диалог покажет календари заново.
-                    graph.settings.update { it.copy(taskCalendar = null) }
-                    calendarSetup {}
-                }
-                Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
-                Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
+    val prefs by graph.settings.state.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Choice("Тема", listOf("Системная", "Светлая", "Тёмная"), prefs.theme) { i -> graph.settings.update { it.copy(theme = i) } }
+        Choice("Цвет", listOf("Как в системе", "Зелёный", "Синий", "Фиолетовый", "Оранжевый"), prefs.accent) { i -> graph.settings.update { it.copy(accent = i) } }
+        Text("Порядок разделов (первый открывается при запуске)", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        prefs.order.forEachIndexed { index, name ->
+            fun move(to: Int) = graph.settings.update { p -> p.copy(order = p.order.toMutableList().apply { add(to, removeAt(index)) }) }
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(Screen.valueOf(name).title, Modifier.weight(1f))
+                TextButton(onClick = { move(index - 1) }, enabled = index > 0) { Text("↑") }
+                TextButton(onClick = { move(index + 1) }, enabled = index < prefs.order.lastIndex) { Text("↓") }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.done)) } },
-    )
+        }
+        Choice("Плотность списка", listOf("Компактная", "Обычная", "Просторная"), prefs.density) { i -> graph.settings.update { it.copy(density = i) } }
+        SwitchRow("Прогресс дня", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
+        SwitchRow("Быстрый ввод", prefs.showQuick) { on -> graph.settings.update { it.copy(showQuick = on) } }
+        SwitchRow("Свайпы", prefs.swipe, "Вправо — сделано, влево — на завтра") { on -> graph.settings.update { it.copy(swipe = on) } }
+        SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->
+            graph.settings.update { it.copy(advanced = on) }
+        }
+        Item(R.string.tasks_calendar) {
+            graph.settings.update { it.copy(taskCalendar = null) }
+            calendarSetup {}
+        }
+        Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
+        Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
+    }
 }
 
 @Composable
