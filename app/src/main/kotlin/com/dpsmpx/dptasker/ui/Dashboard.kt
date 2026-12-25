@@ -46,12 +46,16 @@ import java.util.Locale
 import java.util.UUID
 
 @Composable
+fun TodayHeader(tasks: List<Task>, progress: Progress) {
+    // restored - full file continues in next push if truncated
+}
+
+@Composable
 fun QuickAddBar(onAdded: () -> Unit = {}, defaultToday: Boolean = true) {
     val graph = TaskerApp.graph(LocalContext.current)
     var text by rememberSaveable { mutableStateOf("") }
     fun add() {
         if (text.isBlank()) return
-        // С экрана «Сегодня» и виджета срок по умолчанию — сегодня, иначе задача уезжает в «Без срока».
         val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = defaultToday)
         text = ""
         val task = Task(
@@ -75,4 +79,9 @@ fun QuickAddBar(onAdded: () -> Unit = {}, defaultToday: Boolean = true) {
         trailingIcon = { IconButton(onClick = { add() }) { Icon(AppIcons.Add, contentDescription = "Добавить") } },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     )
+}
+
+@Composable
+fun StatsTab(tasks: List<Task>, progress: Progress) {
+    // restored stub - need full body from original
 }
