@@ -4,7 +4,18 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 
-data class TaskBackup(val tasks: List<Task> = emptyList(), val marks: List<TaskMark> = emptyList())
+/** Цель в файле экспорта (без привязки к Room). */
+data class GoalBackup(val id: String, val title: String, val deadline: Long? = null, val createdAt: Long = 0L)
+
+/** Связь задача → цель. */
+data class GoalLinkBackup(val taskId: String, val goalId: String)
+
+data class TaskBackup(
+    val tasks: List<Task> = emptyList(),
+    val marks: List<TaskMark> = emptyList(),
+    val goals: List<GoalBackup> = emptyList(),
+    val goalLinks: List<GoalLinkBackup> = emptyList(),
+)
 
 class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
     enum class Reason { NOT_BACKUP, BROKEN }
@@ -24,6 +35,12 @@ object TaskBackupFormat {
             "exportedAt" to exportedAt.toString(),
             "tasks" to backup.tasks.map(::taskMap),
             "taskMarks" to backup.marks.map(::markMap),
+            "goals" to backup.goals.map { g ->
+                linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt)
+            },
+            "goalLinks" to backup.goalLinks.map { l ->
+                linkedMapOf("taskId" to l.taskId, "goalId" to l.goalId)
+            },
         ),
     )
 
@@ -41,6 +58,17 @@ object TaskBackupFormat {
             TaskBackup(
                 tasks = o.objs("tasks").map(::task),
                 marks = o.objs("taskMarks").map { TaskMark(it.string("id"), it.string("taskId"), it.long("at")) },
+                goals = o.objs("goals").map {
+                    GoalBackup(
+                        id = it.string("id"),
+                        title = it.string("title", ""),
+                        deadline = if (it.has("deadline")) it.long("deadline") else null,
+                        createdAt = it.long("createdAt", 0L),
+                    )
+                },
+                goalLinks = o.objs("goalLinks").map {
+                    GoalLinkBackup(taskId = it.string("taskId"), goalId = it.string("goalId"))
+                },
             )
         } catch (e: BackupException) {
             throw e
