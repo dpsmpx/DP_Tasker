@@ -148,6 +148,12 @@ private fun SettingsScreen() {
             )
         }
     }
+    var about by rememberSaveable { mutableStateOf(false) }
+    if (about) {
+        BackHandler { about = false }
+        AboutScreen()
+        return
+    }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Choice("Тема", listOf("Системная", "Светлая", "Тёмная"), prefs.theme) { i -> graph.settings.update { it.copy(theme = i) } }
@@ -174,6 +180,7 @@ private fun SettingsScreen() {
         }
         Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
         Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
+        TextButton(onClick = { about = true }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("О программе") }
     }
 }
 

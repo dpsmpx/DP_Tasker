@@ -6,6 +6,9 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val appVersion = "0.5"
+val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
+
 android {
     namespace = "com.dpsmpx.dptasker"
     compileSdk = 37
@@ -15,8 +18,8 @@ android {
         applicationId = "com.dpsmpx.dptasker"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = runNumber ?: 1
+        versionName = "$appVersion.${runNumber ?: 0}"
     }
 
     signingConfigs {
@@ -28,6 +31,24 @@ android {
             keyPassword = "android"
         }
     }
+
+    // Ключ выпуска: в CI — из секретов репозитория.
+    System.getenv("KEYSTORE_FILE")?.let { path ->
+        signingConfigs.create("release") {
+            storeFile = file(path)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    lint { checkReleaseBuilds = false }
 
     buildFeatures { compose = true }
 
