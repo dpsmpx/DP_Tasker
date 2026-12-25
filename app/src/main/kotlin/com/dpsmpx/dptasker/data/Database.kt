@@ -98,9 +98,17 @@ abstract class TaskDatabase : RoomDatabase() {
     abstract fun goals(): GoalDao
 
     companion object {
-        /** Хранилище устройства: напоминания ставятся и до первой разблокировки. */
+        /**
+         * Хранилище устройства: напоминания ставятся и до первой разблокировки.
+         * Без fallbackToDestructiveMigration: при повышении версии нужны явные Migration,
+         * иначе Room упадёт при старте вместо молчаливого удаления всех задач и целей.
+         */
         fun open(context: Context): TaskDatabase =
-            Room.databaseBuilder(context.createDeviceProtectedStorageContext(), TaskDatabase::class.java, "tasker.db").fallbackToDestructiveMigration(dropAllTables = true).build()
+            Room.databaseBuilder(
+                context.createDeviceProtectedStorageContext(),
+                TaskDatabase::class.java,
+                "tasker.db",
+            ).build()
     }
 }
 
@@ -117,8 +125,14 @@ interface GoalDao {
     @Query("SELECT * FROM goal ORDER BY createdAt")
     fun goals(): Flow<List<GoalEntity>>
 
+    @Query("SELECT * FROM goal ORDER BY createdAt")
+    suspend fun allGoals(): List<GoalEntity>
+
     @Query("SELECT * FROM goal_link")
     fun links(): Flow<List<GoalLinkEntity>>
+
+    @Query("SELECT * FROM goal_link")
+    suspend fun allLinks(): List<GoalLinkEntity>
 
     @Upsert
     suspend fun save(goal: GoalEntity)
