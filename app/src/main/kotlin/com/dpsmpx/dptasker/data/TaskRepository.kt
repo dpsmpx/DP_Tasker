@@ -130,6 +130,14 @@ class TaskRepository(
         mark
     }
 
+    /** Вернуть сделанную задачу в работу. */
+    suspend fun reopenTask(id: String) = locked {
+        val task = dao.task(id)?.toModel()?.takeIf { it.done } ?: return@locked
+        // Снятое «сделано» не должно оставаться в статистике.
+        dao.marksOf(id).filter { it.at == task.doneAt }.forEach { dao.deleteMark(it.id) }
+        saveTaskLocked(task.copy(done = false, doneAt = null))
+    }
+
     /**
      * Отложить напоминание: «через час» или «на завтра» (в то же время или 9:00).
      * Меняет срок задачи и переставляет будильник.
