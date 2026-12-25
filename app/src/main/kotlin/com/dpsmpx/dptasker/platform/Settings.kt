@@ -7,7 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 /** Настройки: оформление, главный экран, календарь. */
 data class Prefs(
     val taskCalendar: Long? = null,
-    val advanced: Boolean = true,
+    /** Доска, сложность и срочность — выключены по умолчанию (простота). */
+    val advanced: Boolean = false,
     val theme: Int = 0,
     val accent: Int = 0,
     val order: List<String> = listOf("TODAY", "TASKS", "GOALS", "STATS"),
@@ -22,7 +23,7 @@ class Settings(context: Context) {
     private val mutable = MutableStateFlow(
         Prefs(
             taskCalendar = if (store.contains("taskCalendar")) store.getLong("taskCalendar", 0L) else null,
-            advanced = store.getBoolean("advanced", true),
+            advanced = store.getBoolean("advanced", false),
             theme = store.getInt("theme", 0),
             accent = store.getInt("accent", 0),
             order = store.getString("order", null)?.split(",") ?: Prefs().order,
