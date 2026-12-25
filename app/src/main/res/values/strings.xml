@@ -33,6 +33,12 @@
     <string name="tasks_difficulty">Difficulty</string>
     <string name="tasks_difficulty_short">difficulty: %1$s</string>
     <string name="tasks_done">Done</string>
+    <string name="notif_snooze_hour">In 1 hour</string>
+    <string name="notif_snooze_tomorrow">Tomorrow</string>
+    <string name="channel_morning">Morning summary</string>
+    <string name="morning_title">Today\'s tasks</string>
+    <string name="morning_today">Today: %1$d</string>
+    <string name="morning_overdue">Overdue: %1$d</string>
     <string name="tasks_due">Due</string>
     <string name="tasks_edit">Task</string>
     <string name="tasks_empty">No tasks yet. Tap + to add one.</string>
