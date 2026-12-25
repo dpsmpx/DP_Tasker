@@ -1,0 +1,173 @@
+package com.dpsmpx.dptasker.model
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+
+data class TaskBackup(val tasks: List<Task> = emptyList(), val marks: List<TaskMark> = emptyList())
+
+class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
+    enum class Reason { NOT_BACKUP, NEWER_FORMAT, BROKEN }
+}
+
+/**
+ * Файл переноса задач: JSON с полями «tasks» и «taskMarks» — те же, что у DP_Clock,
+ * поэтому экспорт DP_Clock читается здесь (остальные его разделы пропускаются).
+ */
+object TaskBackupFormat {
+    const val APP = "DP_Tasker"
+    private const val DP_CLOCK = "DP_Clock"
+    const val VERSION = 1
+    const val MIME = "application/json"
+    const val MAX_BYTES = 4 * 1024 * 1024
+
+    fun fileName(date: LocalDate): String = "dp-tasker-$date.json"
+
+    fun encode(backup: TaskBackup, exportedAt: Instant): String = Json.write(
+        linkedMapOf(
+            "app" to APP,
+            "format" to VERSION,
+            "exportedAt" to exportedAt.toString(),
+            "tasks" to backup.tasks.map(::taskMap),
+            "taskMarks" to backup.marks.map(::markMap),
+        ),
+    )
+
+    fun decode(text: String): TaskBackup {
+        val root = try {
+            Json.parse(text.removePrefix("\uFEFF"))
+        } catch (e: IllegalArgumentException) {
+            throw BackupException(BackupException.Reason.NOT_BACKUP, "не JSON: ${e.message}", e)
+        }
+        if (root !is Map<*, *> || (root["app"] != APP && root["app"] != DP_CLOCK)) {
+            throw BackupException(BackupException.Reason.NOT_BACKUP, "чужой файл")
+        }
+        val format = root["format"] as? Long ?: throw BackupException(BackupException.Reason.BROKEN, "нет \"format\"")
+        // У DP_Clock форматы 1 и 2 отличаются только будильниками.
+        val newest = if (root["app"] == DP_CLOCK) 2 else VERSION
+        if (format > newest) throw BackupException(BackupException.Reason.NEWER_FORMAT, "формат $format")
+        return try {
+            val o = Obj(root, "")
+            TaskBackup(
+                tasks = o.objs("tasks").map(::task),
+                marks = o.objs("taskMarks").map { TaskMark(it.string("id"), it.string("taskId"), it.long("at")) },
+            )
+        } catch (e: BackupException) {
+            throw e
+        } catch (e: RuntimeException) {
+            throw BackupException(BackupException.Reason.BROKEN, e.message.orEmpty(), e)
+        }
+    }
+
+    /** Своя задача без того, что относится к телефону: флажка календаря и события. */
+    private fun taskMap(task: Task): Map<String, Any?> = linkedMapOf(
+        "id" to task.id,
+        "title" to task.title,
+        "note" to task.note,
+        "date" to task.date?.toString(),
+        "time" to task.time?.let { two(it.hour) + ":" + two(it.minute) },
+        "reminder" to task.reminder,
+        "repeat" to task.repeat.code,
+        "done" to task.done,
+        "doneAt" to task.doneAt,
+        "createdAt" to task.createdAt,
+        "permanent" to task.permanent,
+        "parentId" to task.parentId,
+        "difficulty" to task.difficulty.name,
+        "urgency" to task.urgency.name,
+        "remindLate" to task.remindLate,
+        "remindAfterDays" to task.remindAfterDays,
+    )
+
+    private fun markMap(mark: TaskMark): Map<String, Any?> = linkedMapOf("id" to mark.id, "taskId" to mark.taskId, "at" to mark.at)
+
+    private fun task(o: Obj) = Task(
+        id = o.string("id"),
+        title = o.string("title", "").take(Task.MAX_TITLE),
+        note = o.string("note", "").take(Task.MAX_NOTE),
+        date = o.stringOrNull("date")?.let { LocalDate.parse(it) },
+        time = o.stringOrNull("time")?.let { LocalTime.parse(it) },
+        reminder = o.intOrNull("reminder")?.coerceIn(0, 7 * 24 * 60),
+        repeat = TaskRepeat.decode(o.string("repeat", "")),
+        done = o.bool("done", false),
+        doneAt = if (o.has("doneAt")) o.long("doneAt") else null,
+        createdAt = o.long("createdAt", 0L),
+        permanent = o.bool("permanent", false),
+        parentId = o.stringOrNull("parentId"),
+        difficulty = o.enum("difficulty", TaskLevel.NONE),
+        urgency = o.enum("urgency", TaskLevel.NONE),
+        remindLate = o.bool("remindLate", false),
+        remindAfterDays = o.intOrNull("remindAfterDays")?.coerceIn(1, 3650),
+    )
+
+    private fun two(value: Int): String = value.toString().padStart(2, '0')
+}
+
+private class Obj(private val map: Map<*, *>, private val path: String) {
+    /** Сам объект — для разбора, общего с базой (сложный повтор). */
+    val raw: Map<*, *> get() = map
+
+    fun has(key: String): Boolean = map[key] != null
+
+    /** Поле есть, хотя бы и null. */
+    fun contains(key: String): Boolean = map.containsKey(key)
+
+    fun missing(key: String): Nothing = throw BackupException(BackupException.Reason.BROKEN, "нет $path/$key")
+
+    private fun wrong(key: String): Nothing = throw BackupException(BackupException.Reason.BROKEN, "неверно $path/$key")
+
+    fun string(key: String, default: String? = null): String = when (val v = map[key]) {
+        null -> default ?: missing(key)
+        is String -> v
+        else -> wrong(key)
+    }
+
+    fun stringOrNull(key: String): String? = map[key]?.let { it as? String ?: wrong(key) }
+
+    fun long(key: String, default: Long? = null): Long = when (val v = map[key]) {
+        null -> default ?: missing(key)
+        is Long -> v
+        else -> wrong(key)
+    }
+
+    fun int(key: String, default: Int? = null): Int = intOrNull(key) ?: default ?: missing(key)
+
+    fun intOrNull(key: String): Int? = when (val v = map[key]) {
+        null -> null
+        is Long -> if (v in Int.MIN_VALUE..Int.MAX_VALUE) v.toInt() else wrong(key)
+        else -> wrong(key)
+    }
+
+    fun double(key: String): Double = when (val v = map[key]) {
+        null -> missing(key)
+        is Number -> v.toDouble()
+        else -> wrong(key)
+    }
+
+    fun bool(key: String, default: Boolean): Boolean = when (val v = map[key]) {
+        null -> default
+        is Boolean -> v
+        else -> wrong(key)
+    }
+
+    inline fun <reified E : Enum<E>> enum(key: String, default: E): E {
+        val name = stringOrNull(key) ?: return default
+        return enumValues<E>().firstOrNull { it.name == name } ?: default
+    }
+
+    fun obj(key: String): Obj? = when (val v = map[key]) {
+        null -> null
+        is Map<*, *> -> Obj(v, "$path/$key")
+        else -> wrong(key)
+    }
+
+    fun list(key: String): List<Any?> = when (val v = map[key]) {
+        null -> emptyList()
+        is List<*> -> v
+        else -> wrong(key)
+    }
+
+    fun objs(key: String): List<Obj> = list(key).mapIndexed { index, item ->
+        Obj(item as? Map<*, *> ?: wrong("$key[$index]"), "$path/$key[$index]")
+    }
+}

@@ -1,0 +1,96 @@
+package com.dpsmpx.dptasker.platform
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
+import androidx.core.net.toUri
+import com.dpsmpx.dptasker.MainActivity
+import com.dpsmpx.dptasker.R
+import com.dpsmpx.dptasker.model.Task
+import com.dpsmpx.dptasker.model.TaskStats
+import com.dpsmpx.dptasker.ui.elapsedText
+
+class Notifier(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
+    fun createChannels() {
+        manager.createNotificationChannels(
+            listOf(
+                NotificationChannel(CHANNEL_TASK_REMINDERS, text(R.string.channel_task_reminders), NotificationManager.IMPORTANCE_HIGH),
+                NotificationChannel(CHANNEL_TASK_NUDGES, text(R.string.channel_task_nudges), NotificationManager.IMPORTANCE_LOW),
+            ),
+        )
+    }
+
+    /** Напоминание своей задачи: название, срок, «Сделано». */
+    fun taskReminder(task: Task) {
+        val due = listOfNotNull(
+            task.date?.let { TimeText.date(context, it) },
+            task.time?.let { TimeText.time(context, it.hour, it.minute) },
+        ).joinToString(", ")
+        show(
+            ID_TASK,
+            Notification.Builder(context, CHANNEL_TASK_REMINDERS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(task.title)
+                .setContentText(listOf(due, task.note.lineSequence().firstOrNull().orEmpty()).filter { it.isNotBlank() }.joinToString(" · "))
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setContentIntent(openApp())
+                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task.id)))
+                .setAutoCancel(true)
+                .build(),
+            tag = "task:${task.id}",
+        )
+    }
+
+    fun cancelTaskReminder(taskId: String) = manager.cancel("task:$taskId", ID_TASK)
+
+    /** Тихое напоминание постоянной задачи: «прошло 5 д 3 ч · обычно раз в 3 д», «Сделано». */
+    fun taskNudge(task: Task, stats: TaskStats) {
+        val last = stats.last
+        val text = listOfNotNull(
+            if (last == null) text(R.string.tasks_never_done) else context.getString(R.string.tasks_ago, elapsedText(context, System.currentTimeMillis() - last)),
+            stats.average?.let { context.getString(R.string.tasks_usually, elapsedText(context, it)) },
+        ).joinToString(" · ")
+        show(
+            ID_TASK,
+            Notification.Builder(context, CHANNEL_TASK_NUDGES)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(task.title)
+                .setContentText(text)
+                .setContentIntent(openApp())
+                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task.id)))
+                .setAutoCancel(true)
+                .build(),
+            tag = "task:${task.id}",
+        )
+    }
+
+    private fun show(id: Int, notification: Notification, tag: String) {
+        if (manager.areNotificationsEnabled()) manager.notify(tag, id, notification)
+    }
+
+    private fun text(id: Int): String = context.getString(id)
+
+    private fun action(title: String, intent: PendingIntent): Notification.Action =
+        Notification.Action.Builder(null as Icon?, title, intent).build()
+
+    private fun broadcast(action: String, id: String): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        action.hashCode() xor id.hashCode(),
+        Intent(context, TaskReceiver::class.java).setAction(action).setData("dptasker://done/$id".toUri()).putExtra(TaskReceiver.EXTRA_ID, id),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private companion object {
+        const val ID_TASK = 9
+        const val CHANNEL_TASK_REMINDERS = "task-reminders"
+        const val CHANNEL_TASK_NUDGES = "task-nudges"
+    }
+}
