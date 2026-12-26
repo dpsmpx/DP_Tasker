@@ -45,7 +45,7 @@ data class Progress(val perDay: Map<LocalDate, Int>, val today: LocalDate) {
     }
 }
 
-data class QuickTask(val title: String, val date: LocalDate?, val time: LocalTime?, val urgent: Boolean)
+data class QuickTask(val title: String, val date: LocalDate?, val time: LocalTime?, val urgent: Boolean, val repeat: TaskRepeat = TaskRepeat.None, val tag: String? = null)
 
 /**
  * «Позвонить завтра в 18:00!» → название, срок, время, срочность.
@@ -76,7 +76,7 @@ object QuickAdd {
 
     private fun regex(pattern: String) = Regex("(?<![\\p{L}\\d:])(?:$pattern)(?![\\p{L}\\d:])", RegexOption.IGNORE_CASE)
 
-    fun parse(text: String, today: LocalDate, now: LocalTime, defaultToday: Boolean = false): QuickTask {
+    fun parse(text: String, today: LocalDate, now: LocalTime, defaultToday: Boolean = false, defaultDate: LocalDate? = null): QuickTask {
         var rest = " $text "
         fun cut(found: MatchResult, with: String = " ") {
             rest = rest.replaceRange(found.range, with)
@@ -85,6 +85,33 @@ object QuickAdd {
 
         var date: LocalDate? = null
         var time: LocalTime? = null
+
+        // «#здоровье» — цель.
+        val tag = Regex("(?<!\\S)#([\\p{L}\\d_-]+)").find(rest)?.also { cut(it) }?.groupValues?.get(1)
+
+        // Повторы: «каждый день», «по понедельникам и средам», «каждую пятницу», «ежемесячно».
+        var repeat: TaskRepeat = TaskRepeat.None
+        fun every(pattern: String): MatchResult? = regex(pattern).find(rest)?.also { cut(it, CUT) }
+        val plural = listOf("понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям")
+        val any = plural.joinToString("|")
+        val onDays = every("по (?:$any)(?:(?:, ?| и )(?:$any))*")
+        if (onDays != null) {
+            repeat = TaskRepeat.Weekly(plural.indices.filter { onDays.value.contains(plural[it], ignoreCase = true) }.map { DayOfWeek.of(it + 1) }.toSet())
+        } else if (every("каждый день|ежедневно") != null) {
+            repeat = TaskRepeat.Daily
+        } else if (every("каждую неделю|еженедельно") != null) {
+            repeat = TaskRepeat.Weekly(emptySet())
+        } else if (every("каждый месяц|ежемесячно") != null) {
+            repeat = TaskRepeat.Monthly(1)
+        } else if (every("каждый год|ежегодно") != null) {
+            repeat = TaskRepeat.Yearly(1, 1)
+        } else {
+            for ((index, name) in weekdays.withIndex()) {
+                if (repeat == TaskRepeat.None && every("кажд(?:ый|ую|ое) $name") != null) {
+                    repeat = TaskRepeat.Weekly(setOf(DayOfWeek.of(index + 1)))
+                }
+            }
+        }
 
         // «через 2 часа», «через 30 минут», «через полчаса»
         fun after(minutes: Long) {
@@ -150,14 +177,22 @@ object QuickAdd {
                 date = today.with(TemporalAdjusters.next(DayOfWeek.of(index + 1)))
             }
         }
+        val rule = repeat
+        if (rule is TaskRepeat.Weekly && rule.days.isNotEmpty() && date == null) {
+            val from = defaultDate ?: today
+            date = (0L..6L).map { from.plusDays(it) }.first { it.dayOfWeek in rule.days }
+        }
+        if (date == null) date = defaultDate
         val at = time
         if (date == null && at != null) date = if (at > now) today else today.plusDays(1)
-        if (date == null && defaultToday) date = today
+        if (date == null && (defaultToday || rule != TaskRepeat.None)) date = today
+        val first = date
+        if (rule is TaskRepeat.Weekly && rule.days.isEmpty() && first != null) repeat = TaskRepeat.Weekly(setOf(first.dayOfWeek))
 
         rest = rest.replace(CUT, " ")
         val urgent = rest.trimEnd().endsWith("!")
         val title = rest.replace(Regex("\\s+"), " ").trim().trimEnd('!').trim()
-        return QuickTask(title.ifEmpty { text.trim() }, date, time, urgent)
+        return QuickTask(title.ifEmpty { text.trim() }, date, time, urgent, repeat, tag)
     }
 
     private fun hourOfDay(hour: Int, part: String): Int = when (part.lowercase()) {
@@ -183,5 +218,18 @@ object QuickAdd {
         val first = source.substringBefore('\n').trim()
         val note = if (first.length > Task.MAX_TITLE) source else source.substringAfter('\n', "").trim()
         return first.take(Task.MAX_TITLE) to note.take(Task.MAX_NOTE)
+    }
+}
+
+/** Выпадает ли задача на [day]: для календаря повторы разворачиваются вперёд от срока. */
+fun Task.occursOn(day: LocalDate): Boolean {
+    val from = date ?: return false
+    if (day.isBefore(from)) return false
+    return when (val every = repeat) {
+        TaskRepeat.None -> day == from
+        TaskRepeat.Daily -> true
+        is TaskRepeat.Weekly -> day.dayOfWeek in every.days
+        is TaskRepeat.Monthly -> day.dayOfMonth == minOf(every.day, day.lengthOfMonth())
+        is TaskRepeat.Yearly -> day.monthValue == every.month && day.dayOfMonth == minOf(every.day, day.lengthOfMonth())
     }
 }

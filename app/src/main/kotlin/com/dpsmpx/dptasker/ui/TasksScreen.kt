@@ -1,5 +1,7 @@
 package com.dpsmpx.dptasker.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,7 +68,7 @@ import com.dpsmpx.dptasker.persistLater
 import java.time.LocalDate
 import kotlinx.coroutines.launch
 
-private enum class TasksTab(val title: Int) { ALL(R.string.tasks_tab_all), PERMANENT(R.string.tasks_tab_permanent), BOARD(R.string.tasks_tab_board) }
+private enum class TasksTab(val title: Int) { ALL(R.string.tasks_tab_all), PERMANENT(R.string.tasks_tab_permanent), CALENDAR(R.string.tasks_tab_calendar), BOARD(R.string.tasks_tab_board) }
 
 /**
  * Раздел «Задачи» (D-033; выбор автора — свой раздел на месте секундомера, вкладки
@@ -112,7 +114,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    if (tab != TasksTab.BOARD) {
+                    if (tab == TasksTab.ALL || tab == TasksTab.PERMANENT) {
                         SortMenu(if (tab == TasksTab.ALL) allSort else permanentSort, advanced) { sort -> if (tab == TasksTab.ALL) allSort = sort else permanentSort = sort }
                     }
                 }
@@ -121,6 +123,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
             when (tab) {
                 TasksTab.ALL -> AllTab(found, query, allSort, last, byTask, now, today, snackbar) { editing = it }
                 TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, permanentSort, last, byTask, now, today, snackbar) { editing = it }
+                TasksTab.CALENDAR -> CalendarTab(found, now, today, snackbar) { editing = it }
                 TasksTab.BOARD -> BoardTab(found.filter { !it.done }, last, now, today) { editing = it }
             }
         }
@@ -356,6 +359,7 @@ internal fun GroupTitle(text: String) {
  * сколько прошло с прошлой отметки (выбор автора), дольше обычного — красным.
  */
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun TaskRow(
     task: Task,
     depth: Int,
@@ -376,7 +380,18 @@ internal fun TaskRow(
     val density = TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle().value.density
     val overdue = !task.done && !task.permanent && task.date?.let { it < today } == true
     val late = stats != null && TaskHistory.late(stats, now)
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = (depth * 20).dp)) {
+    var menu by remember { mutableStateOf(false) }
+    // Повторяющиеся не двигаются: сместилось бы расписание.
+    val movable = !task.done && !task.permanent && task.repeat == TaskRepeat.None
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = { menu = movable }).padding(start = (depth * 20).dp)) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            for ((label, date) in listOf("Сегодня" to today, "Завтра" to today.plusDays(1), "Через неделю" to today.plusWeeks(1), "Без срока" to null)) {
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    menu = false
+                    persistLater { repository.saveTask(task.copy(date = date)) }
+                })
+            }
+        }
         if (TaskTree.hasChildren(all, task.id)) {
             IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
                 Icon(if (collapsed) AppIcons.ExpandRight else AppIcons.ExpandMore, contentDescription = stringResource(if (collapsed) R.string.tasks_expand else R.string.tasks_collapse))

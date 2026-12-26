@@ -1,5 +1,7 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.model.TaskRepeat
+import com.dpsmpx.dptasker.data.GoalLinkEntity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,13 +74,13 @@ fun TodayHeader(tasks: List<Task>, progress: Progress) {
 }
 
 @Composable
-fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "") {
+fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "", defaultDate: LocalDate? = null) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     var text by rememberSaveable { mutableStateOf(initial) }
     fun add() {
         if (text.isBlank()) return
-        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = true)
+        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = true, defaultDate = defaultDate)
         text = ""
         val task = Task(
             id = UUID.randomUUID().toString(),
@@ -86,16 +88,27 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
             note = note,
             date = quick.date,
             time = quick.time,
+            repeat = quick.repeat,
             reminder = if (quick.time != null) 0 else null,
             urgency = if (quick.urgent) TaskLevel.HIGH else TaskLevel.NONE,
         )
-        persistLater { graph.repository.saveTask(task) }
+        persistLater {
+            val goal = quick.tag?.let { tag -> graph.goals.allGoals().firstOrNull { it.title.contains(tag.replace('_', ' '), ignoreCase = true) } }
+            // Цели с таким словом нет — «#слово» остаётся в названии.
+            val missing = quick.tag != null && goal == null
+            graph.repository.saveTask(if (missing) task.copy(title = "${task.title} #${quick.tag}") else task)
+            if (goal != null) graph.goals.link(GoalLinkEntity(task.id, goal.id))
+        }
         onAdded()
     }
     // Что распозналось — видно до добавления.
     val due = text.takeIf { it.isNotBlank() }?.let {
-        val quick = QuickAdd.parse(it, LocalDate.now(), LocalTime.now(), defaultToday = true)
-        dueText(context, quick.date, quick.time, LocalDate.now())
+        val quick = QuickAdd.parse(it, LocalDate.now(), LocalTime.now(), defaultToday = true, defaultDate = defaultDate)
+        listOfNotNull(
+            dueText(context, quick.date, quick.time, LocalDate.now()),
+            "повтор".takeIf { quick.repeat != TaskRepeat.None },
+            quick.tag?.let { tag -> "цель: $tag" },
+        ).joinToString(" · ")
     }
     val hint: (@Composable () -> Unit)? =
         if (due == null) null else { { Text("Срок: $due" + if (note.isEmpty()) "" else " · есть заметка") } }
