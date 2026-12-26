@@ -1,5 +1,6 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.data.GoalLinkEntity
 import android.Manifest
 import android.content.Context
 import android.text.format.DateUtils
@@ -147,6 +148,11 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     val calendarSettings by TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle()
     val all by repository.tasks.collectAsStateWithLifecycle(emptyList())
     val advanced = rememberTasksAdvanced()
+    val goalDao = TaskerApp.graph(context).goals
+    val goals by remember { goalDao.goals() }.collectAsStateWithLifecycle(emptyList())
+    val links by remember { goalDao.links() }.collectAsStateWithLifecycle(emptyList())
+    // null — выбор цели не менялся.
+    var pickedGoal by rememberSaveable { mutableStateOf<String?>(null) }
     var title by rememberSaveable { mutableStateOf(task?.title.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(task?.note.orEmpty()) }
     var isPermanent by rememberSaveable { mutableStateOf(task?.permanent ?: permanent) }
@@ -189,7 +195,13 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             done = if (isPermanent) false else base.done,
         )
         onDismiss()
-        persistLater { repository.saveTask(saved) }
+        val goal = pickedGoal
+        persistLater {
+            repository.saveTask(saved)
+            if (goal != null) {
+                if (goal.isEmpty()) goalDao.unlink(saved.id) else goalDao.link(GoalLinkEntity(saved.id, goal))
+            }
+        }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -218,6 +230,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    GoalPicker(goals, pickedGoal ?: links.firstOrNull { it.taskId == task?.id }?.goalId.orEmpty()) { pickedGoal = it }
                     SwitchRow(stringResource(R.string.tasks_permanent), isPermanent, stringResource(R.string.tasks_permanent_text)) { isPermanent = it }
                     if (isPermanent) {
                         SwitchRow(stringResource(R.string.tasks_remind_late), remindLate, stringResource(R.string.tasks_remind_late_text)) { remindLate = it }

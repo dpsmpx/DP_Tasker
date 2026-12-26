@@ -1,5 +1,8 @@
 package com.dpsmpx.dptasker.data
 
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.room.migration.Migration
+import androidx.room.ColumnInfo
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
@@ -92,7 +95,7 @@ interface TaskDao {
     suspend fun deleteMarksOf(taskId: String)
 }
 
-@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class], version = 1, exportSchema = false)
+@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class], version = 2, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
     abstract fun goals(): GoalDao
@@ -108,13 +111,21 @@ abstract class TaskDatabase : RoomDatabase() {
                 context.createDeviceProtectedStorageContext(),
                 TaskDatabase::class.java,
                 "tasker.db",
-            ).build()
+            ).addMigrations(ADD_GOAL_NUMBERS).build()
     }
 }
 
 /** Цель; [deadline] — день (epochDay). */
 @Entity(tableName = "goal")
-data class GoalEntity(@PrimaryKey val id: String, val title: String, val deadline: Long?, val createdAt: Long)
+data class GoalEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val deadline: Long?,
+    val createdAt: Long,
+    /** Числовая цель («12 книг»); 0 — без числа. */
+    @ColumnInfo(defaultValue = "0") val target: Int = 0,
+    @ColumnInfo(defaultValue = "0") val progress: Int = 0,
+)
 
 /** Задача относится не больше чем к одной цели. */
 @Entity(tableName = "goal_link")
@@ -148,4 +159,11 @@ interface GoalDao {
 
     @Query("DELETE FROM goal WHERE id = :id")
     suspend fun delete(id: String)
+}
+
+private val ADD_GOAL_NUMBERS = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `goal` ADD COLUMN `target` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `goal` ADD COLUMN `progress` INTEGER NOT NULL DEFAULT 0")
+    }
 }

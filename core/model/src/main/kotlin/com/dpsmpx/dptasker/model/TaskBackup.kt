@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /** Цель в файле экспорта (без привязки к Room). */
-data class GoalBackup(val id: String, val title: String, val deadline: Long? = null, val createdAt: Long = 0L)
+data class GoalBackup(val id: String, val title: String, val deadline: Long? = null, val createdAt: Long = 0L, val target: Int = 0, val progress: Int = 0)
 
 /** Связь задача → цель. */
 data class GoalLinkBackup(val taskId: String, val goalId: String)
@@ -47,7 +47,7 @@ object TaskBackupFormat {
             "tasks" to backup.tasks.map(::taskMap),
             "taskMarks" to backup.marks.map(::markMap),
             "goals" to backup.goals.map { g ->
-                linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt)
+                linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt, "target" to g.target, "progress" to g.progress)
             },
             "goalLinks" to backup.goalLinks.map { l ->
                 linkedMapOf("taskId" to l.taskId, "goalId" to l.goalId)
@@ -75,6 +75,8 @@ object TaskBackupFormat {
                         title = it.string("title", ""),
                         deadline = if (it.has("deadline")) it.long("deadline") else null,
                         createdAt = it.long("createdAt", 0L),
+                        target = it.int("target", 0),
+                        progress = it.int("progress", 0),
                     )
                 },
                 goalLinks = o.objs("goalLinks").map {

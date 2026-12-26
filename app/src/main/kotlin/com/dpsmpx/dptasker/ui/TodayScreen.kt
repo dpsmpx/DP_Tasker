@@ -1,5 +1,8 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.platform.TimeText
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -74,9 +77,25 @@ fun TodayScreen(snackbar: SnackbarHostState) {
         }
     }
 
+    var showSoon by rememberSaveable { mutableStateOf(false) }
+    val soon = open.filter { task -> !task.permanent && task.date?.let { it > today && it <= today.plusDays(7) } == true }
+        .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
+    // Повторяющиеся не двигаются: сместилось бы расписание.
+    val movable = late.filter { it.repeat == TaskRepeat.None }
+
+    fun moveOverdue() {
+        val before = movable
+        scope.launch {
+            persist { before.forEach { graph.repository.saveTask(it.copy(date = today)) } }
+            val result = snackbar.showSnackbar("Перенесено: ${before.size}", "Отменить", duration = SnackbarDuration.Short)
+            if (result == SnackbarResult.ActionPerformed) persist { before.forEach { graph.repository.saveTask(it) } }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
+            if (prefs.showHeader) item { GoalsStrip(tasks) }
             if (prefs.showQuick) item { QuickAddBar() }
             if (due.isEmpty()) {
                 item { Text("Свободный день 🌿 Добавьте дело кнопкой «+».", Modifier.padding(24.dp)) }
@@ -84,9 +103,25 @@ fun TodayScreen(snackbar: SnackbarHostState) {
             for ((title, list) in listOf("Просрочено" to late, "Сегодня" to current)) {
                 if (list.isEmpty()) continue
                 item(key = title) { GroupTitle(title) }
+                if (title == "Просрочено" && movable.isNotEmpty()) {
+                    item(key = "move") { TextButton(onClick = { moveOverdue() }) { Text("Перенести на сегодня: ${movable.size}") } }
+                }
                 items(list, key = { it.id }) { task ->
                     Swipe(prefs.swipe, onRight = { markDone(context, scope, snackbar, task) }, onLeft = { postpone(task) }) {
                         TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
+                    }
+                }
+            }
+            if (soon.isNotEmpty()) {
+                item(key = "soon") {
+                    TextButton(onClick = { showSoon = !showSoon }) { Text("Впереди 7 дней: ${soon.size} " + if (showSoon) "▾" else "▸") }
+                }
+                if (showSoon) {
+                    for ((date, list) in soon.groupBy { it.date!! }) {
+                        item(key = "d$date") { GroupTitle(TimeText.date(context, date)) }
+                        items(list, key = { it.id }) { task ->
+                            TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
+                        }
                     }
                 }
             }

@@ -9,6 +9,8 @@ data class Prefs(
     val taskCalendar: Long? = null,
     /** Доска, сложность и срочность — выключены по умолчанию (простота). */
     val advanced: Boolean = false,
+    /** Час утренней сводки; 0 — выключена. */
+    val digestHour: Int = 8,
     val theme: Int = 0,
     val accent: Int = 0,
     val order: List<String> = listOf("TODAY", "TASKS", "GOALS", "STATS"),
@@ -24,6 +26,7 @@ class Settings(context: Context) {
         Prefs(
             taskCalendar = if (store.contains("taskCalendar")) store.getLong("taskCalendar", 0L) else null,
             advanced = store.getBoolean("advanced", false),
+            digestHour = store.getInt("digestHour", 8),
             theme = store.getInt("theme", 0),
             accent = store.getInt("accent", 0),
             order = store.getString("order", null)?.split(",") ?: Prefs().order,
@@ -42,7 +45,7 @@ class Settings(context: Context) {
         val calendar = new.taskCalendar
         val editor = store.edit()
         if (calendar != null) editor.putLong("taskCalendar", calendar) else editor.remove("taskCalendar")
-        editor.putBoolean("advanced", new.advanced).putInt("theme", new.theme).putInt("accent", new.accent).putString("order", new.order.joinToString(","))
+        editor.putBoolean("advanced", new.advanced).putInt("theme", new.theme).putInt("digestHour", new.digestHour).putInt("accent", new.accent).putString("order", new.order.joinToString(","))
             .putBoolean("showHeader", new.showHeader).putBoolean("showQuick", new.showQuick).putBoolean("swipe", new.swipe).putInt("density", new.density).apply()
     }
 }

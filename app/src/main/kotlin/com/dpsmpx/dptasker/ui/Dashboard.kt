@@ -140,6 +140,7 @@ fun StatsTab(tasks: List<Task>, progress: Progress) {
                 }
             }
         }
+        item { WeekReview(tasks, progress) }
         item {
             Section("Сделано за 14 дней") { Columns(progress.lastDays(14).map { "${it.first.dayOfMonth}" to it.second }) }
         }

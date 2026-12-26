@@ -59,7 +59,8 @@ class TaskRepository(
     /** После включения телефона: сводка, если в 8:00 он был выключен. */
     suspend fun catchUpMorningDigest() = locked {
         val now = Instant.ofEpochMilli(now()).atZone(ZoneId.systemDefault())
-        if (now.hour >= DIGEST_HOUR && memory.digestDay != now.toLocalDate().toEpochDay()) showMorningDigestLocked()
+        val hour = settings.state.value.digestHour
+        if (hour > 0 && now.hour >= hour && memory.digestDay != now.toLocalDate().toEpochDay()) showMorningDigestLocked()
     }
 
     private suspend fun showMorningDigestLocked() {
@@ -76,7 +77,12 @@ class TaskRepository(
     private fun scheduleMorningDigestLocked() {
         val zone = ZoneId.systemDefault()
         val now = Instant.ofEpochMilli(now()).atZone(zone)
-        var next = now.toLocalDate().atTime(DIGEST_HOUR, 0).atZone(zone)
+        val hour = settings.state.value.digestHour
+        if (hour == 0) {
+            scheduler.cancelMorningDigest()
+            return
+        }
+        var next = now.toLocalDate().atTime(hour, 0).atZone(zone)
         if (!next.isAfter(now)) next = next.plusDays(1)
         scheduler.setMorningDigest(next.toInstant().toEpochMilli())
     }
@@ -85,7 +91,7 @@ class TaskRepository(
         TaskBackup(
             tasks = dao.allTasks().map { it.toModel() },
             marks = dao.allMarks().map { it.toModel() },
-            goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt) },
+            goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt, it.target, it.progress) },
             goalLinks = goalDao.allLinks().map { GoalLinkBackup(it.taskId, it.goalId) },
         )
     }
@@ -99,7 +105,7 @@ class TaskRepository(
         }
         for (mark in backup.marks) dao.upsertMark(mark.toEntity())
         for (g in backup.goals) {
-            goalDao.save(GoalEntity(g.id, g.title, g.deadline, g.createdAt))
+            goalDao.save(GoalEntity(g.id, g.title, g.deadline, g.createdAt, g.target, g.progress))
         }
         for (l in backup.goalLinks) {
             goalDao.link(GoalLinkEntity(l.taskId, l.goalId))
@@ -292,6 +298,5 @@ class TaskRepository(
 
     private companion object {
         const val NUDGE_SLACK_MILLIS = 60_000L
-        const val DIGEST_HOUR = 8
     }
 }

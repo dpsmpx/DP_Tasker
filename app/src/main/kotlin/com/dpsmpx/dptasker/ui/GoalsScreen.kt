@@ -1,5 +1,8 @@
 package com.dpsmpx.dptasker.ui
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,7 +93,13 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
         Column(Modifier.padding(12.dp)) {
             Text(goal.title, style = MaterialTheme.typography.titleMedium)
             LinearProgressIndicator(
-                progress = { if (steps.isEmpty()) 0f else done.toFloat() / steps.size },
+                progress = {
+                    when {
+                        goal.target > 0 -> (goal.progress.toFloat() / goal.target).coerceAtMost(1f)
+                        steps.isEmpty() -> 0f
+                        else -> done.toFloat() / steps.size
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             )
             val left = goal.deadline?.let { it - LocalDate.now().toEpochDay() }
@@ -98,6 +107,13 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                 left == null -> ""
                 left < 0 -> " · срок прошёл"
                 else -> " · осталось дней: $left"
+            }
+            if (goal.target > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${goal.progress} из ${goal.target}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress - 1)) } }, enabled = goal.progress > 0) { Text("−1") }
+                    FilledTonalButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress + 1)) } }) { Text("+1") }
+                }
             }
             Text("Шаги: $done из ${steps.size} · отметок: $markCount$due", style = MaterialTheme.typography.bodySmall)
             if (open) {
@@ -174,11 +190,21 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
 private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
     val graph = TaskerApp.graph(LocalContext.current)
     var text by rememberSaveable { mutableStateOf(goal?.title.orEmpty()) }
+    var target by rememberSaveable { mutableStateOf(goal?.target?.takeIf { it > 0 }?.toString().orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (goal == null) "Новая цель" else "Изменить цель") },
         text = {
-            OutlinedTextField(value = text, onValueChange = { text = it }, placeholder = { Text("Выучить язык через 90 дней") })
+            Column {
+                OutlinedTextField(value = text, onValueChange = { text = it }, placeholder = { Text("Выучить язык через 90 дней") })
+                OutlinedTextField(
+                    value = target,
+                    onValueChange = { value -> target = value.filter { it.isDigit() }.take(6) },
+                    label = { Text("Сколько раз или штук") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = {
@@ -189,6 +215,8 @@ private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
                         quick.title,
                         quick.date?.toEpochDay() ?: goal?.deadline,
                         goal?.createdAt ?: System.currentTimeMillis(),
+                        target.toIntOrNull() ?: 0,
+                        goal?.progress ?: 0,
                     )
                     persistLater { graph.goals.save(saved) }
                     onDismiss()

@@ -187,7 +187,12 @@ private fun SettingsScreen() {
             }
         }
         Choice("Плотность списка", listOf("Компактная", "Обычная", "Просторная"), prefs.density) { i -> graph.settings.update { it.copy(density = i) } }
-        SwitchRow("Прогресс дня", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
+        val hours = listOf(0, 7, 8, 9, 10)
+        Choice("Утренняя сводка", listOf("Выкл", "7:00", "8:00", "9:00", "10:00"), hours.indexOf(prefs.digestHour)) { i ->
+            graph.settings.update { it.copy(digestHour = hours[i]) }
+            persistLater { graph.repository.scheduleMorningDigest() }
+        }
+        SwitchRow("Прогресс дня и целей", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
         SwitchRow("Быстрый ввод", prefs.showQuick) { on -> graph.settings.update { it.copy(showQuick = on) } }
         SwitchRow("Свайпы", prefs.swipe, "Вправо — сделано, влево — на завтра") { on -> graph.settings.update { it.copy(swipe = on) } }
         SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->
