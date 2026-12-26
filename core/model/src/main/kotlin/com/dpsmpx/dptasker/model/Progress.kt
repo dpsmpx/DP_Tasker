@@ -49,45 +49,92 @@ data class QuickTask(val title: String, val date: LocalDate?, val time: LocalTim
 
 /**
  * «Позвонить завтра в 18:00!» → название, срок, время, срочность.
- * Понимает: «в 18», «в 18:30», «через 2 часа», «15 января», «завтра», дни недели.
- * [defaultToday] — если дата не распознана, ставить сегодня (быстрый ввод с «Сегодня» / виджета).
+ * Понимает: «18:30», «в 18», «в 6 вечера», «через 2 часа», «через полчаса», «15 января»,
+ * «сегодня», «завтра», «через 3 дня», дни недели.
+ * Просто число временем не считается: «купить 5 яиц» остаётся названием.
  */
 object QuickAdd {
     private val weekdays = listOf("понедельник", "вторник", "сред[ау]", "четверг", "пятниц[ау]", "суббот[ау]", "воскресенье")
     private val months = listOf(
-        "январ[яь]", "феврал[яь]", "март[а]?", "апрел[яь]", "ма[йя]", "июн[яь]",
-        "июл[яь]", "август[а]?", "сентябр[яь]", "октябр[яь]", "ноябр[яь]", "декабр[яь]",
+        "январ[ья]", "феврал[ья]", "марта?", "апрел[ья]", "ма[йя]", "июн[ья]",
+        "июл[ья]", "августа?", "сентябр[ья]", "октябр[ья]", "ноябр[ья]", "декабр[ья]",
     )
+    private const val DAY_PART = "утра|дня|вечера|ночи"
+
+    /** Метка на месте вырезанной даты: «15 января в 18» — после даты идёт время. */
+    private const val CUT = "\u0001"
+
+    /** Слова, после которых «в 18» — это время. */
+    private val beforeHour = Regex("(?:сегодня|завтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|$CUT)\\s*$", RegexOption.IGNORE_CASE)
+
+    /** Что может идти после «в 18», чтобы это было временем: конец, знак, дата, глагол, «с кем». */
+    private val afterHour = Regex(
+        "^\\s*(?:$|[!.,;?)$CUT]|(?:сегодня|завтра|послезавтра)(?!\\p{L})|во? (?:${weekdays.joinToString("|")})(?!\\p{L})|" +
+            "\\p{L}+(?:ть|ти|чь)(?:ся)?(?!\\p{L})|со? (?!половиной))",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun regex(pattern: String) = Regex("(?<![\\p{L}\\d:])(?:$pattern)(?![\\p{L}\\d:])", RegexOption.IGNORE_CASE)
 
     fun parse(text: String, today: LocalDate, now: LocalTime, defaultToday: Boolean = false): QuickTask {
         var rest = " $text "
-        fun take(pattern: String): MatchResult? {
-            val regex = Regex("(?<![\\p{L}\\d:])(?:$pattern)(?![\\p{L}\\d:])", RegexOption.IGNORE_CASE)
-            val found = regex.find(rest) ?: return null
-            rest = rest.removeRange(found.range)
-            return found
+        fun cut(found: MatchResult, with: String = " ") {
+            rest = rest.replaceRange(found.range, with)
+        }
+        fun take(pattern: String): MatchResult? = regex(pattern).find(rest)?.also { cut(it) }
+
+        var date: LocalDate? = null
+        var time: LocalTime? = null
+
+        // «через 2 часа», «через 30 минут», «через полчаса»
+        fun after(minutes: Long) {
+            val at = today.atTime(now.hour, now.minute).plusMinutes(minutes)
+            date = at.toLocalDate()
+            time = at.toLocalTime()
+        }
+        val hours = take("через (?:(\\d{1,3}) )?(?:часов|часа|час)(?: (?:и )?(\\d{1,2}) (?:минуты|минуту|минут|мин))?")
+        if (hours != null) {
+            after((hours.groupValues[1].toLongOrNull() ?: 1L) * 60 + (hours.groupValues[2].toLongOrNull() ?: 0L))
+        } else if (take("через полчаса") != null) {
+            after(30)
+        } else if (take("через полтора часа") != null) {
+            after(90)
+        } else {
+            take("через (?:(\\d{1,3}) )?(?:минуты|минуту|минут|мин)")?.let { after(it.groupValues[1].toLongOrNull() ?: 1L) }
         }
 
-        // «через 2 часа» / «через 30 минут» — раньше времени суток, чтобы не путать
-        val afterHours = take("через (\\d{1,3}) (?:час|часа|часов)")
-        val afterMinutes = take("через (\\d{1,3}) (?:минут[уы]?|мин)")
-        var time: LocalTime? = null
-        var date: LocalDate? = null
-        if (afterHours != null || afterMinutes != null) {
-            val plusMin = (afterHours?.groupValues?.get(1)?.toLong() ?: 0L) * 60 +
-                (afterMinutes?.groupValues?.get(1)?.toLong() ?: 0L)
-            val total = now.hour * 60 + now.minute + plusMin.toInt()
-            date = today.plusDays((total / (24 * 60)).toLong())
-            val m = total.mod(24 * 60)
-            time = LocalTime.of(m / 60, m % 60)
+        // «15 января», «15 января 2028» — раньше времени, чтобы число не приняли за час.
+        if (date == null) {
+            regex("(\\d{1,2}) (${months.joinToString("|")})(?: (\\d{4})(?: ?(?:года|г\\.?))?)?").find(rest)?.let { found ->
+                val day = found.groupValues[1].toInt()
+                val month = months.indexOfFirst { Regex(it, RegexOption.IGNORE_CASE).matches(found.groupValues[2]) } + 1
+                val year = found.groupValues[3].toIntOrNull()
+                // Без года — ближайшая такая дата (29 февраля — в високосный); несуществующая остаётся в названии.
+                val years = if (year != null) listOf(year) else (today.year..today.year + 8).toList()
+                date = years.asSequence()
+                    .mapNotNull { runCatching { LocalDate.of(it, month, day) }.getOrNull() }
+                    .firstOrNull { year != null || !it.isBefore(today) }
+                if (date != null) cut(found, CUT)
+            }
         }
 
         if (time == null) {
-            // «в 18:30» или «в 18»
-            time = take("(?:в )?([01]?\\d|2[0-3]):([0-5]\\d)")
-                ?.let { LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt()) }
-                ?: take("(?:в )?([01]?\\d|2[0-3])(?!\\d)")
-                    ?.let { LocalTime.of(it.groupValues[1].toInt(), 0) }
+            val clock = take("(?:(?:в|к) )?([01]?\\d|2[0-3]):([0-5]\\d)(?: ($DAY_PART))?")
+            if (clock != null) {
+                time = LocalTime.of(hourOfDay(clock.groupValues[1].toInt(), clock.groupValues[3]), clock.groupValues[2].toInt())
+            } else {
+                val found = regex("(?:в|к) ([01]?\\d|2[0-3])(?![-–./,]\\d|-)( ?(?:часов|часа|час|ч))?(?: ($DAY_PART))?")
+                    .findAll(rest)
+                    .firstOrNull {
+                        it.groupValues[2].isNotEmpty() || it.groupValues[3].isNotEmpty() ||
+                            beforeHour.containsMatchIn(rest.substring(0, it.range.first)) ||
+                            afterHour.containsMatchIn(rest.substring(it.range.last + 1))
+                    }
+                if (found != null) {
+                    time = LocalTime.of(hourOfDay(found.groupValues[1].toInt(), found.groupValues[3]), 0)
+                    cut(found)
+                }
+            }
         }
 
         if (date == null) {
@@ -98,33 +145,43 @@ object QuickAdd {
                 else -> take("через (\\d{1,3}) (?:день|дня|дней)")?.let { today.plusDays(it.groupValues[1].toLong()) }
             }
         }
-
-        // «15 января» / «15 января 2027»
-        if (date == null) {
-            for ((index, name) in months.withIndex()) {
-                val m = take("(\\d{1,2}) $name(?: (\\d{4}))?")
-                if (m != null) {
-                    val day = m.groupValues[1].toInt().coerceIn(1, 31)
-                    val year = m.groupValues.getOrNull(2)?.toIntOrNull() ?: today.year
-                    date = runCatching {
-                        LocalDate.of(year, index + 1, day).let { d ->
-                            if (m.groupValues.getOrNull(2).isNullOrEmpty() && d.isBefore(today)) d.plusYears(1) else d
-                        }
-                    }.getOrNull()
-                    break
-                }
-            }
-        }
-
         for ((index, name) in weekdays.withIndex()) {
             if (date == null && take("(?:во? )?$name") != null) {
-                date = today.with(java.time.temporal.TemporalAdjusters.next(DayOfWeek.of(index + 1)))
+                date = today.with(TemporalAdjusters.next(DayOfWeek.of(index + 1)))
             }
         }
-        if (date == null && time != null) date = if (time > now) today else today.plusDays(1)
+        val at = time
+        if (date == null && at != null) date = if (at > now) today else today.plusDays(1)
         if (date == null && defaultToday) date = today
+
+        rest = rest.replace(CUT, " ")
         val urgent = rest.trimEnd().endsWith("!")
         val title = rest.replace(Regex("\\s+"), " ").trim().trimEnd('!').trim()
         return QuickTask(title.ifEmpty { text.trim() }, date, time, urgent)
+    }
+
+    private fun hourOfDay(hour: Int, part: String): Int = when (part.lowercase()) {
+        "дня" -> if (hour in 1..6) hour + 12 else hour
+        "вечера" -> if (hour in 1..11) hour + 12 else hour
+        "ночи" -> when (hour) {
+            12 -> 0
+            10, 11 -> hour + 12
+            else -> hour
+        }
+        else -> hour
+    }
+
+    /**
+     * Текст из «Поделиться» → название и заметка. Название — заголовок страницы или
+     * первая строка; длинная строка целиком уходит в заметку. Пусто — null.
+     */
+    fun shared(subject: String?, text: String?): Pair<String, String>? {
+        val head = subject?.trim().orEmpty()
+        val body = text?.trim().orEmpty()
+        val source = if (head.isEmpty() || body.startsWith(head)) body else "$head\n$body".trim()
+        if (source.isEmpty()) return null
+        val first = source.substringBefore('\n').trim()
+        val note = if (first.length > Task.MAX_TITLE) source else source.substringAfter('\n', "").trim()
+        return first.take(Task.MAX_TITLE) to note.take(Task.MAX_NOTE)
     }
 }

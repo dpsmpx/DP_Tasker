@@ -198,6 +198,21 @@ object TaskHistory {
     fun base(task: Task, marks: List<Long>): Long = marks.maxOrNull() ?: task.createdAt
 }
 
+/** «Через час» и «Завтра» из уведомления: сама задача и её расписание не меняются. */
+object Snooze {
+    fun hour(now: Instant): Instant = now.plusSeconds(3600)
+
+    /** Завтра во время задачи, без времени — в обычный час срока. */
+    fun tomorrow(time: LocalTime?, now: Instant, zone: ZoneId): Instant =
+        now.atZone(zone).toLocalDate().plusDays(1).atTime(time ?: LocalTime.of(TaskRules.DAY_HOUR, 0)).atZone(zone).toInstant()
+
+    /** Когда звонить: отложенное, пока оно впереди, иначе обычное напоминание. */
+    fun next(task: Task, snoozedAt: Long?, zone: ZoneId, now: Instant): Instant? {
+        if (task.done) return null
+        return snoozedAt?.let(Instant::ofEpochMilli)?.takeIf { it.isAfter(now) } ?: TaskRules.reminderAt(task, zone, now)
+    }
+}
+
 /** Подзадачи, сортировка и поиск (D-033). */
 object TaskTree {
     /** Глубже не бывает; защита от петли в повреждённых данных. */

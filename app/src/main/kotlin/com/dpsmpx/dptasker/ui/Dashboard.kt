@@ -72,16 +72,18 @@ fun TodayHeader(tasks: List<Task>, progress: Progress) {
 }
 
 @Composable
-fun QuickAddBar(onAdded: () -> Unit = {}, defaultToday: Boolean = true) {
-    val graph = TaskerApp.graph(LocalContext.current)
-    var text by rememberSaveable { mutableStateOf("") }
+fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "") {
+    val context = LocalContext.current
+    val graph = TaskerApp.graph(context)
+    var text by rememberSaveable { mutableStateOf(initial) }
     fun add() {
         if (text.isBlank()) return
-        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = defaultToday)
+        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = true)
         text = ""
         val task = Task(
             id = UUID.randomUUID().toString(),
             title = quick.title,
+            note = note,
             date = quick.date,
             time = quick.time,
             reminder = if (quick.time != null) 0 else null,
@@ -90,11 +92,19 @@ fun QuickAddBar(onAdded: () -> Unit = {}, defaultToday: Boolean = true) {
         persistLater { graph.repository.saveTask(task) }
         onAdded()
     }
+    // Что распозналось — видно до добавления.
+    val due = text.takeIf { it.isNotBlank() }?.let {
+        val quick = QuickAdd.parse(it, LocalDate.now(), LocalTime.now(), defaultToday = true)
+        dueText(context, quick.date, quick.time, LocalDate.now())
+    }
+    val hint: (@Composable () -> Unit)? =
+        if (due == null) null else { { Text("Срок: $due" + if (note.isEmpty()) "" else " · есть заметка") } }
     OutlinedTextField(
         value = text,
         onValueChange = { text = it },
         placeholder = { Text("Быстро: позвонить завтра в 18:00") },
         singleLine = true,
+        supportingText = hint,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { add() }),
         trailingIcon = { IconButton(onClick = { add() }) { Icon(AppIcons.Add, contentDescription = "Добавить") } },

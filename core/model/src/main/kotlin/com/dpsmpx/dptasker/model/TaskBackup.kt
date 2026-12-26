@@ -21,6 +21,17 @@ class BackupException(val reason: Reason, message: String, cause: Throwable? = n
     enum class Reason { NOT_BACKUP, BROKEN }
 }
 
+/** Имена автокопий: по файлу на день, лишние старые удаляются. Чужие файлы не трогаются. */
+object AutoBackupFiles {
+    const val KEEP = 7
+    private val own = Regex("dp-tasker-auto-\\d{4}-\\d{2}-\\d{2}\\.json")
+
+    fun name(date: LocalDate): String = "dp-tasker-auto-$date.json"
+
+    fun stale(names: Collection<String>, keep: Int = KEEP): List<String> =
+        names.filter { own.matches(it) }.distinct().sortedDescending().drop(keep)
+}
+
 /** Файл экспорта задач. */
 object TaskBackupFormat {
     const val APP = "DP_Tasker"

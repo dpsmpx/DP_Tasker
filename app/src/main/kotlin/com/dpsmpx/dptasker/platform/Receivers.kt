@@ -18,22 +18,23 @@ class TaskReceiver : BroadcastReceiver() {
                     ACTION_MORNING -> {
                         graph.repository.showMorningDigest()
                         graph.repository.scheduleMorningDigest()
+                        graph.autoBackup.run()
                     }
                     else -> {
                         val id = intent.getStringExtra(EXTRA_ID) ?: return@launch
                         when (intent.action) {
-                            ACTION_REMINDER -> graph.repository.task(id)?.takeIf { !it.done }?.let { graph.notifier.taskReminder(it) }
+                            ACTION_REMINDER -> graph.repository.onReminder(id)?.let { graph.notifier.taskReminder(it) }
                             ACTION_NUDGE -> graph.repository.onTaskNudge(id)?.let { (task, stats) -> graph.notifier.taskNudge(task, stats) }
                             ACTION_DONE -> {
                                 graph.repository.completeTask(id)
                                 graph.notifier.cancelTaskReminder(id)
                             }
                             ACTION_SNOOZE_HOUR -> {
-                                graph.repository.snoozeTask(id, hours = 1)
+                                graph.repository.snoozeHour(id)
                                 graph.notifier.cancelTaskReminder(id)
                             }
                             ACTION_SNOOZE_TOMORROW -> {
-                                graph.repository.snoozeTask(id, tomorrow = true)
+                                graph.repository.snoozeTomorrow(id)
                                 graph.notifier.cancelTaskReminder(id)
                             }
                         }
@@ -63,7 +64,11 @@ class BootReceiver : BroadcastReceiver() {
         val result = goAsync()
         TaskerApp.scope.launch {
             try {
-                TaskerApp.graph(context).repository.rescheduleAll()
+                val repository = TaskerApp.graph(context).repository
+                repository.rescheduleAll()
+                if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+                    repository.catchUpMorningDigest()
+                }
             } finally {
                 result.finish()
             }

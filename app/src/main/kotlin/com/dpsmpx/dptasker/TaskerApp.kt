@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import com.dpsmpx.dptasker.data.TaskDatabase
 import com.dpsmpx.dptasker.data.TaskRepository
+import com.dpsmpx.dptasker.platform.AutoBackup
 import com.dpsmpx.dptasker.platform.Notifier
+import com.dpsmpx.dptasker.platform.ReminderMemory
 import com.dpsmpx.dptasker.platform.Scheduler
 import com.dpsmpx.dptasker.platform.Settings
 import com.dpsmpx.dptasker.platform.TaskWidget
@@ -19,7 +21,8 @@ class AppGraph(context: Context) {
     val notifier = Notifier(context)
     private val database = TaskDatabase.open(context)
     val goals = database.goals()
-    val repository = TaskRepository(context, database, Scheduler(context), notifier, settings)
+    val repository = TaskRepository(context, database, Scheduler(context), notifier, settings, ReminderMemory(context))
+    val autoBackup = AutoBackup(context, repository)
 }
 
 class TaskerApp : Application() {

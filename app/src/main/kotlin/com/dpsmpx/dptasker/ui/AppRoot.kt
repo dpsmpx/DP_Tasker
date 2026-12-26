@@ -50,6 +50,8 @@ import com.dpsmpx.dptasker.model.TaskBackupFormat
 import com.dpsmpx.dptasker.persistLater
 import java.time.Instant
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private enum class Screen(val title: String, val icon: ImageVector) {
     TODAY("Сегодня", AppIcons.Clock),
@@ -148,6 +150,13 @@ private fun SettingsScreen() {
             )
         }
     }
+    val backup by graph.autoBackup.state.collectAsStateWithLifecycle()
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) persistLater {
+            graph.autoBackup.choose(uri)
+            if (graph.autoBackup.run() == false) report(false)
+        }
+    }
     var about by rememberSaveable { mutableStateOf(false) }
     if (about) {
         BackHandler { about = false }
@@ -180,6 +189,26 @@ private fun SettingsScreen() {
         }
         Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
         Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
+        ListItem(
+            headlineContent = { Text("Автокопия в папку") },
+            supportingContent = {
+                val saved = backup.savedAt
+                Text(
+                    when {
+                        backup.folder == null -> "Выключена. Копия за каждый день, хранятся 7 последних"
+                        backup.failed -> "Не удалось записать — выберите папку заново"
+                        saved == null -> "Включена, копий пока нет"
+                        else -> "Последняя копия: " + DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale.forLanguageTag("ru"))
+                            .format(Instant.ofEpochMilli(saved).atZone(ZoneId.systemDefault()))
+                    },
+                )
+            },
+            trailingContent = {
+                if (backup.folder != null) TextButton(onClick = { graph.autoBackup.disable() }) { Text("Выключить") }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            modifier = Modifier.clickable { folder.launch(null) },
+        )
         TextButton(onClick = { about = true }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("О программе") }
     }
 }
