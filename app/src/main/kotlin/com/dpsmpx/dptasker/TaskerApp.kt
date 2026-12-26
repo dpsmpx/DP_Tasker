@@ -1,5 +1,6 @@
 package com.dpsmpx.dptasker
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import android.app.Application
 import android.content.Context
 import com.dpsmpx.dptasker.data.TaskDatabase
@@ -34,6 +35,9 @@ class TaskerApp : Application() {
     }
 
     companion object {
+        /** Как вернуть только что удалённую задачу; экран показывает «Отменить». */
+        val undoDelete = MutableStateFlow<(suspend () -> Unit)?>(null)
+
         /** Работа, которая должна закончиться, даже если экран закрыли. */
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

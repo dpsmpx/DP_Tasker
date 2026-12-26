@@ -1,5 +1,9 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.persist
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.runtime.LaunchedEffect
 import android.widget.Toast
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
@@ -65,6 +69,15 @@ private enum class Screen(val title: String, val icon: ImageVector) {
 @Composable
 fun AppRoot() {
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        TaskerApp.undoDelete.collect { restore ->
+            if (restore != null) {
+                TaskerApp.undoDelete.value = null
+                val result = snackbar.showSnackbar("Задача удалена", "Отменить", duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) persist { restore() }
+            }
+        }
+    }
     val graph = TaskerApp.graph(LocalContext.current)
     val start = remember { Screen.valueOf(graph.settings.state.value.order.first()) }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()

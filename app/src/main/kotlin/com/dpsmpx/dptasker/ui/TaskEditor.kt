@@ -367,7 +367,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                 TextButton(onClick = {
                     confirmDelete = false
                     onDismiss()
-                    persistLater { repository.deleteTask(task.id) }
+                    persistLater { TaskerApp.undoDelete.value = repository.deleteTaskUndoable(task.id) }
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },

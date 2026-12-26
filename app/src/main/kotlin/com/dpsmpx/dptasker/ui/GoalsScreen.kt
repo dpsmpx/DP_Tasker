@@ -1,5 +1,6 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.model.weeklyPace
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
@@ -106,7 +107,8 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
             val due = when {
                 left == null -> ""
                 left < 0 -> " · срок прошёл"
-                else -> " · осталось дней: $left"
+                else -> " · осталось дней: $left" +
+                    (weeklyPace(if (goal.target > 0) goal.target - goal.progress else steps.size - done, left)?.let { " · темп: $it в неделю" } ?: "")
             }
             if (goal.target > 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

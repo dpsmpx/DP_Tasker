@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersion = "0.7"
+val appVersion = "0.8"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
 
 android {
@@ -48,7 +48,11 @@ android {
         }
     }
 
-    lint { checkReleaseBuilds = false }
+    // Только NewApi: вызов, которого нет на Android 12, останавливает релиз.
+    lint {
+        checkReleaseBuilds = false
+        checkOnly += "NewApi"
+    }
 
     buildFeatures { compose = true }
 
@@ -73,3 +77,5 @@ dependencies {
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
 }
+
+tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn("lintRelease") }

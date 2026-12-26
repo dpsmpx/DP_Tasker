@@ -1,5 +1,16 @@
 package com.dpsmpx.dptasker.ui
 
+import java.time.ZoneId
+import java.time.LocalDate
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -103,4 +114,56 @@ fun WeekReview(tasks: List<Task>, progress: Progress) {
             }
         }
     }
+}
+
+/** Привычки: постоянные и ежедневные задачи — серия и последние четыре недели. */
+@Composable
+fun Habits(tasks: List<Task>, today: LocalDate) {
+    val repository = TaskerApp.graph(LocalContext.current).repository
+    val marks by repository.marks.collectAsStateWithLifecycle(emptyList())
+    val habits = tasks.filter { it.permanent || (it.repeat == TaskRepeat.Daily && !it.done) }
+    if (habits.isEmpty()) return
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Привычки", style = MaterialTheme.typography.titleSmall)
+            for (habit in habits) {
+                val own = Progress.of(marks.filter { it.taskId == habit.id }, today, ZoneId.systemDefault())
+                Text("${habit.title} · серия ${own.streak} · рекорд ${own.bestStreak}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for ((_, count) in own.lastDays(28)) {
+                        val color = if (count > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                        Box(Modifier.weight(1f).height(10.dp).background(color))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** По воскресеньям: разобрать просроченное и задачи без срока. */
+@Composable
+fun SundayReview(tasks: List<Task>, today: LocalDate) {
+    val repository = TaskerApp.graph(LocalContext.current).repository
+    var open by rememberSaveable { mutableStateOf(false) }
+    val stale = tasks.filter { task -> !task.done && !task.permanent && task.repeat == TaskRepeat.None && task.date?.let { it < today } != false }
+    if (today.dayOfWeek != DayOfWeek.SUNDAY || stale.isEmpty()) return
+    TextButton(onClick = { open = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Воскресный обзор: разобрать ${stale.size}") }
+    if (!open) return
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("Наметить неделю") },
+        text = {
+            LazyColumn {
+                items(stale, key = { it.id }) { task ->
+                    Text(task.title)
+                    Row {
+                        TextButton(onClick = { persistLater { repository.saveTask(task.copy(date = today.plusDays(1))) } }) { Text("Пн") }
+                        TextButton(onClick = { persistLater { repository.saveTask(task.copy(date = today.plusDays(7))) } }) { Text("Через неделю") }
+                        TextButton(onClick = { persistLater { TaskerApp.undoDelete.value = repository.deleteTaskUndoable(task.id) } }) { Text("Удалить") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("Готово") } },
+    )
 }

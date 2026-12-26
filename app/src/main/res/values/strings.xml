@@ -133,4 +133,5 @@
         <item quantity="other">Done %1$d times</item>
     </plurals>
     <string name="tasks_tab_calendar">Calendar</string>
+    <string name="new_task_short">New task</string>
 </resources>

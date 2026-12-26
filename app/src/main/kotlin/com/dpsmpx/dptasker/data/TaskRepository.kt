@@ -231,6 +231,25 @@ class TaskRepository(
         task.copy(eventId = null)
     }
 
+    /** Удаляет задачу с подзадачами и возвращает действие, которое всё вернёт. */
+    suspend fun deleteTaskUndoable(id: String): (suspend () -> Unit)? = locked {
+        val all = dao.allTasks().map { it.toModel() }
+        val ids = TaskTree.descendants(all, id).toSet() + id
+        val tasks = all.filter { it.id in ids }
+        if (tasks.isEmpty()) return@locked null
+        val marks = dao.allMarks().filter { it.taskId in ids }
+        val links = goalDao.allLinks().filter { it.taskId in ids }
+        for (one in ids) removeTaskLocked(one)
+        val restore: suspend () -> Unit = {
+            locked {
+                tasks.forEach { saveTaskLocked(it.copy(eventId = null)) }
+                marks.forEach { dao.upsertMark(it) }
+                links.forEach { goalDao.link(it) }
+            }
+        }
+        restore
+    }
+
     private suspend fun saveTaskLocked(task: Task) {
         val fixed = withCalendar(task)
         dao.upsertTask(fixed.toEntity())

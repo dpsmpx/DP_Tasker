@@ -233,3 +233,7 @@ fun Task.occursOn(day: LocalDate): Boolean {
         is TaskRepeat.Yearly -> day.monthValue == every.month && day.dayOfMonth == minOf(every.day, day.lengthOfMonth())
     }
 }
+
+/** Сколько в неделю нужно, чтобы успеть к сроку; null — считать нечего. */
+fun weeklyPace(remaining: Int, daysLeft: Long): Int? =
+    if (remaining <= 0 || daysLeft <= 0) null else ((remaining * 7L + daysLeft - 1) / daysLeft).coerceAtMost(remaining.toLong()).toInt()

@@ -147,4 +147,5 @@
         <item quantity="other">Отмечено %1$d раза</item>
     </plurals>
     <string name="tasks_tab_calendar">Календарь</string>
+    <string name="new_task_short">Новая задача</string>
 </resources>

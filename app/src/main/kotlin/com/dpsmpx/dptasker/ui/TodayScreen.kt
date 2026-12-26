@@ -96,6 +96,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
             if (prefs.showHeader) item { GoalsStrip(tasks) }
+            item { SundayReview(tasks, today) }
             if (prefs.showQuick) item { QuickAddBar() }
             if (due.isEmpty()) {
                 item { Text("Свободный день 🌿 Добавьте дело кнопкой «+».", Modifier.padding(24.dp)) }
