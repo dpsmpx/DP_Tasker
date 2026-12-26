@@ -146,5 +146,4 @@
         <item quantity="many">Отмечено %1$d раз</item>
         <item quantity="other">Отмечено %1$d раза</item>
     </plurals>
-    <string name="tasks_tab_stats">Графики</string>
 </resources>

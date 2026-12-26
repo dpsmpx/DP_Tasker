@@ -143,7 +143,17 @@ private fun SettingsScreen() {
         if (uri != null) persistLater {
             report(
                 runCatching {
-                    val bytes = context.contentResolver.openInputStream(uri)!!.use { it.readNBytes(TaskBackupFormat.MAX_BYTES + 1) }
+                    // Не readNBytes: он есть только с Android 13.
+                    val bytes = context.contentResolver.openInputStream(uri)!!.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (out.size() <= TaskBackupFormat.MAX_BYTES) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                        }
+                        out.toByteArray()
+                    }
                     require(bytes.size <= TaskBackupFormat.MAX_BYTES)
                     graph.repository.importAll(TaskBackupFormat.decode(bytes.decodeToString()))
                 }.isSuccess,
