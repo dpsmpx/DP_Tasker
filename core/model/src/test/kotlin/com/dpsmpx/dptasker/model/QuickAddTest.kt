@@ -85,7 +85,7 @@ class QuickAddTest {
         val daily = Task(id = "1", title = "Таблетки", date = today, time = at(18), reminder = 0, repeat = TaskRepeat.Daily)
         val later = Snooze.hour(now)
         assertEquals(later, Snooze.next(daily, later.toEpochMilli(), zone, now))
-        assertNull(Snooze.next(daily, null, zone, now))
+        assertEquals(today.plusDays(1).atTime(18, 0).atZone(zone).toInstant(), Snooze.next(daily, null, zone, now))
         assertNull(Snooze.next(daily.copy(done = true), later.toEpochMilli(), zone, now))
         assertEquals(today.plusDays(1).atTime(18, 0).atZone(zone).toInstant(), Snooze.tomorrow(daily.time, now, zone))
     }

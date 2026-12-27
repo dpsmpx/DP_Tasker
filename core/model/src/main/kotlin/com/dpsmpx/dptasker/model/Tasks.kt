@@ -209,7 +209,7 @@ object Snooze {
     /** Когда звонить: отложенное, пока оно впереди, иначе обычное напоминание. */
     fun next(task: Task, snoozedAt: Long?, zone: ZoneId, now: Instant): Instant? {
         if (task.done) return null
-        return snoozedAt?.let(Instant::ofEpochMilli)?.takeIf { it.isAfter(now) } ?: TaskRules.reminderAt(task, zone, now)
+        return snoozedAt?.let(Instant::ofEpochMilli)?.takeIf { it.isAfter(now) } ?: TaskRules.upcomingReminder(task, zone, now)
     }
 }
 
@@ -317,6 +317,21 @@ object TaskRules {
         if (task.done) return null
         val at = dueAt(task, zone)?.minusSeconds(minutes * 60L) ?: return null
         return at.takeIf { it.isAfter(now) }
+    }
+
+    /** Неотмеченная повторяющаяся напоминает и в следующие разы; срок задачи не меняется. */
+    fun upcomingReminder(task: Task, zone: ZoneId, now: Instant): Instant? {
+        reminderAt(task, zone, now)?.let { return it }
+        var date = task.date ?: return null
+        if (task.done || task.reminder == null || task.repeat == TaskRepeat.None) return null
+        val floor = now.atZone(zone).toLocalDate().minusDays(2)
+        var after = if (date.isAfter(floor)) date else floor
+        repeat(10) {
+            date = next(task.repeat, date, after) ?: return null
+            after = date
+            reminderAt(task.copy(date = date), zone, now)?.let { return it }
+        }
+        return null
     }
 
     /** Ближайший срок повтора строго после [after]; без повтора — null. */

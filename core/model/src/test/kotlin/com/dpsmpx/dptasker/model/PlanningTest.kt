@@ -44,4 +44,12 @@ class PlanningTest {
         assertEquals(2, weeklyPace(2, 1))
         assertNull(weeklyPace(0, 10))
     }
+
+    @Test
+    fun missedRepeatStillReminds() {
+        val zone = java.time.ZoneId.of("UTC")
+        val task = Task("a", "x", date = saturday.minusDays(5), time = LocalTime.of(9, 0), repeat = TaskRepeat.Daily, reminder = 0)
+        val now = saturday.atTime(10, 0).atZone(zone).toInstant()
+        assertEquals(saturday.plusDays(1).atTime(9, 0).atZone(zone).toInstant(), TaskRules.upcomingReminder(task, zone, now))
+    }
 }

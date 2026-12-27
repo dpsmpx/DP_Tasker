@@ -94,6 +94,22 @@ class Notifier(private val context: Context) {
         )
     }
 
+    /** Случайное касание «○» в виджете: минуту можно вернуть. */
+    fun doneWithUndo(task: Task, markId: String) {
+        val intent = Intent(context, TaskReceiver::class.java).setAction(TaskReceiver.ACTION_UNDO).setData("dptasker://undo/$markId".toUri())
+            .putExtra(TaskReceiver.EXTRA_ID, task.id).putExtra(TaskReceiver.EXTRA_MARK, markId)
+        task.date?.let { intent.putExtra(TaskReceiver.EXTRA_DAY, it.toEpochDay()) }
+        val undo = PendingIntent.getBroadcast(context, markId.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(context, CHANNEL_TASK_NUDGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Сделано: ${task.title}")
+            .setTimeoutAfter(60_000)
+            .setAutoCancel(true)
+            .addAction(action("Вернуть", undo))
+            .build()
+        show(ID_TASK, notification, tag = "task:${task.id}")
+    }
+
     private fun show(id: Int, notification: Notification, tag: String) {
         if (manager.areNotificationsEnabled()) manager.notify(tag, id, notification)
     }

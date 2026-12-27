@@ -204,12 +204,25 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    var askDiscard by remember { mutableStateOf(false) }
+    fun close() {
+        if (title != task?.title.orEmpty() || note != task?.note.orEmpty()) askDiscard = true else onDismiss()
+    }
+    if (askDiscard) {
+        AlertDialog(
+            onDismissRequest = { askDiscard = false },
+            title = { Text("Выйти без сохранения?") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Выйти") } },
+            dismissButton = { TextButton(onClick = { askDiscard = false }) { Text("Остаться") } },
+        )
+    }
+
+    Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 TopAppBar(
                     title = { TitleText(stringResource(if (task == null) R.string.tasks_new else R.string.tasks_edit)) },
-                    navigationIcon = { IconButton(onClick = onDismiss) { Icon(AppIcons.Close, contentDescription = stringResource(R.string.cancel)) } },
+                    navigationIcon = { IconButton(onClick = { close() }) { Icon(AppIcons.Close, contentDescription = stringResource(R.string.cancel)) } },
                     actions = { TextButton(enabled = title.isNotBlank(), onClick = ::save) { Text(stringResource(R.string.save)) } },
                 )
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

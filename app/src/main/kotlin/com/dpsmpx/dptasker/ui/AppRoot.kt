@@ -188,6 +188,7 @@ private fun SettingsScreen() {
     }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        ReminderHealth(problemsOnly = false)
         Choice("Тема", listOf("Системная", "Светлая", "Тёмная"), prefs.theme) { i -> graph.settings.update { it.copy(theme = i) } }
         Choice("Цвет", listOf("Как в системе", "Зелёный", "Синий", "Фиолетовый", "Оранжевый"), prefs.accent) { i -> graph.settings.update { it.copy(accent = i) } }
         Text("Порядок разделов (первый открывается при запуске)", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))

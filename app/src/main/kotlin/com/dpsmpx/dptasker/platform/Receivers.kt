@@ -26,8 +26,18 @@ class TaskReceiver : BroadcastReceiver() {
                             ACTION_REMINDER -> graph.repository.onReminder(id)?.let { graph.notifier.taskReminder(it) }
                             ACTION_NUDGE -> graph.repository.onTaskNudge(id)?.let { (task, stats) -> graph.notifier.taskNudge(task, stats) }
                             ACTION_DONE -> {
-                                graph.repository.completeTask(id)
+                                val before = graph.repository.task(id)
+                                val mark = graph.repository.completeTask(id)
                                 graph.notifier.cancelTaskReminder(id)
+                                if (before != null && mark != null) graph.notifier.doneWithUndo(before, mark.id)
+                            }
+                            ACTION_UNDO -> {
+                                val mark = intent.getStringExtra(EXTRA_MARK)
+                                if (mark != null) {
+                                    val day = if (intent.hasExtra(EXTRA_DAY)) intent.getLongExtra(EXTRA_DAY, 0L) else null
+                                    graph.repository.undoDone(id, mark, day)
+                                    graph.notifier.cancelTaskReminder(id)
+                                }
                             }
                             ACTION_SNOOZE_HOUR -> {
                                 graph.repository.snoozeHour(id)
@@ -55,6 +65,9 @@ class TaskReceiver : BroadcastReceiver() {
         const val ACTION_SNOOZE_TOMORROW = "com.dpsmpx.dptasker.SNOOZE_TOMORROW"
         const val ACTION_MORNING = "com.dpsmpx.dptasker.MORNING"
         const val EXTRA_ID = "id"
+        const val ACTION_UNDO = "com.dpsmpx.dptasker.UNDO"
+        const val EXTRA_MARK = "mark"
+        const val EXTRA_DAY = "day"
     }
 }
 

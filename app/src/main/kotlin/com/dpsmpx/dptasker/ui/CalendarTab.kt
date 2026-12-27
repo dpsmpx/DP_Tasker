@@ -1,5 +1,7 @@
 package com.dpsmpx.dptasker.ui
 
+import kotlinx.coroutines.launch
+import com.dpsmpx.dptasker.model.TaskRepeat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -100,7 +102,13 @@ internal fun CalendarTab(tasks: List<Task>, now: Long, today: LocalDate, snackba
         item { GroupTitle(TimeText.date(context, selected)) }
         item { QuickAddBar(defaultDate = selected) }
         items(open.filter { it.occursOn(selected) }.sortedBy { it.time }, key = { it.id }) { task ->
-            TaskRow(task, 0, open, false, null, now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { onOpen(task) })
+            TaskRow(task, 0, open, false, null, now, today, onToggle = {}, onDone = {
+                if (task.repeat != TaskRepeat.None && selected > today && selected != task.date) {
+                    scope.launch { snackbar.showSnackbar("Это будущий повтор: отметьте ближайший") }
+                } else {
+                    markDone(context, scope, snackbar, task)
+                }
+            }, onOpen = { onOpen(task) })
         }
     }
 }

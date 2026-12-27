@@ -1,5 +1,7 @@
 package com.dpsmpx.dptasker.ui
 
+import android.widget.Toast
+import com.dpsmpx.dptasker.model.QuickTask
 import com.dpsmpx.dptasker.model.TaskRepeat
 import com.dpsmpx.dptasker.data.GoalLinkEntity
 import androidx.compose.foundation.background
@@ -80,8 +82,10 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
     var text by rememberSaveable { mutableStateOf(initial) }
     fun add() {
         if (text.isBlank()) return
-        val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = true, defaultDate = defaultDate)
+        val quick = readQuick(text, initial, defaultDate)
         text = ""
+        val where = listOfNotNull("Добавлено", dueText(context, quick.date, quick.time, LocalDate.now())).joinToString(" · ")
+        Toast.makeText(context.applicationContext, where, Toast.LENGTH_SHORT).show()
         val task = Task(
             id = UUID.randomUUID().toString(),
             title = quick.title,
@@ -103,7 +107,7 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
     }
     // Что распозналось — видно до добавления.
     val due = text.takeIf { it.isNotBlank() }?.let {
-        val quick = QuickAdd.parse(it, LocalDate.now(), LocalTime.now(), defaultToday = true, defaultDate = defaultDate)
+        val quick = readQuick(it, initial, defaultDate)
         listOfNotNull(
             dueText(context, quick.date, quick.time, LocalDate.now()),
             "повтор".takeIf { quick.repeat != TaskRepeat.None },
@@ -240,3 +244,7 @@ private fun Heatmap(progress: Progress) {
         }
     }
 }
+
+/** Присланный текст, пока его не правили, не разбирается: «сегодня» в заголовке статьи — не срок. */
+private fun readQuick(text: String, initial: String, defaultDate: LocalDate?): QuickTask =
+    if (text == initial) QuickTask(text, defaultDate ?: LocalDate.now(), null, false) else QuickAdd.parse(text, LocalDate.now(), LocalTime.now(), defaultToday = true, defaultDate = defaultDate)

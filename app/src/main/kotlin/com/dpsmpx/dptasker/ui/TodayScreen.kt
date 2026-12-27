@@ -1,5 +1,6 @@
 package com.dpsmpx.dptasker.ui
 
+import java.time.Instant
 import com.dpsmpx.dptasker.platform.TimeText
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.TextButton
@@ -78,6 +79,9 @@ fun TodayScreen(snackbar: SnackbarHostState) {
     }
 
     var showSoon by rememberSaveable { mutableStateOf(false) }
+    var showRoutine by rememberSaveable { mutableStateOf(true) }
+    val doneToday = marks.filter { Instant.ofEpochMilli(it.at).atZone(ZoneId.systemDefault()).toLocalDate() == today }.map { it.taskId }.toSet()
+    val routine = open.filter { it.permanent && it.id !in doneToday }
     val soon = open.filter { task -> !task.permanent && task.date?.let { it > today && it <= today.plusDays(7) } == true }
         .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
     // Повторяющиеся не двигаются: сместилось бы расписание.
@@ -94,6 +98,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+            item { ReminderHealth(problemsOnly = true) }
             if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
             if (prefs.showHeader) item { GoalsStrip(tasks) }
             item { SundayReview(tasks, today) }
@@ -109,6 +114,16 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                 }
                 items(list, key = { it.id }) { task ->
                     Swipe(prefs.swipe, onRight = { markDone(context, scope, snackbar, task) }, onLeft = { postpone(task) }) {
+                        TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
+                    }
+                }
+            }
+            if (routine.isNotEmpty()) {
+                item(key = "routine") {
+                    TextButton(onClick = { showRoutine = !showRoutine }) { Text("Постоянные, сегодня не отмечены: ${routine.size} " + if (showRoutine) "▾" else "▸") }
+                }
+                if (showRoutine) {
+                    items(routine, key = { it.id }) { task ->
                         TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
                     }
                 }

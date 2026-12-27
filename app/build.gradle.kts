@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersion = "0.8"
+val appVersion = "0.9"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
 
 android {

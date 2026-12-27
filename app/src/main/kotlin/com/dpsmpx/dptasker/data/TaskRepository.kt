@@ -138,6 +138,13 @@ class TaskRepository(
     }
 
     /** «Сделано» (D-032): повторяющаяся — на следующий срок, прежнее событие календаря — с «✓». */
+    /** «Вернуть» после «Сделано»: снять отметку и восстановить прежний срок. */
+    suspend fun undoDone(id: String, markId: String, day: Long?) = locked {
+        dao.deleteMark(markId)
+        val task = dao.task(id)?.toModel() ?: return@locked
+        if (!task.permanent) saveTaskLocked(task.copy(done = false, doneAt = null, date = day?.let { LocalDate.ofEpochDay(it) }))
+    }
+
     suspend fun completeTask(id: String): TaskMark? = locked {
         val task = dao.task(id)?.toModel()?.takeIf { !it.done } ?: return@locked null
         val now = now()
@@ -163,7 +170,10 @@ class TaskRepository(
     /** Пришло время напоминания: задача, если она ещё не сделана. */
     suspend fun onReminder(id: String): Task? = locked {
         if ((memory.planned(id) ?: 0L) <= now()) memory.forget(id)
-        dao.task(id)?.toModel()?.takeIf { !it.done }
+        val task = dao.task(id)?.toModel()?.takeIf { !it.done }
+        // Повторяющейся ставится следующий звонок, даже если эту не отметят.
+        if (task != null && task.repeat != TaskRepeat.None) scheduleTaskReminder(task)
+        task
     }
 
     /** «Через час»: звонок позже, срок задачи не меняется. */
