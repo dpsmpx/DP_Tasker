@@ -31,6 +31,7 @@ class TaskReceiver : BroadcastReceiver() {
                                 graph.notifier.cancelTaskReminder(id)
                                 if (before != null && mark != null) graph.notifier.doneWithUndo(before, mark.id)
                             }
+                            ACTION_TEST -> graph.notifier.testReminder()
                             ACTION_UNDO -> {
                                 val mark = intent.getStringExtra(EXTRA_MARK)
                                 if (mark != null) {
@@ -67,6 +68,7 @@ class TaskReceiver : BroadcastReceiver() {
         const val EXTRA_ID = "id"
         const val ACTION_UNDO = "com.dpsmpx.dptasker.UNDO"
         const val EXTRA_MARK = "mark"
+        const val ACTION_TEST = "com.dpsmpx.dptasker.TEST"
         const val EXTRA_DAY = "day"
     }
 }

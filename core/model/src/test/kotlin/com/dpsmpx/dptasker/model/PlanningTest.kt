@@ -52,4 +52,10 @@ class PlanningTest {
         val now = saturday.atTime(10, 0).atZone(zone).toInstant()
         assertEquals(saturday.plusDays(1).atTime(9, 0).atZone(zone).toInstant(), TaskRules.upcomingReminder(task, zone, now))
     }
+
+    @Test
+    fun settingsGoToBackup() {
+        val backup = TaskBackup(settings = mapOf("theme" to "2"))
+        assertEquals(backup, TaskBackupFormat.decode(TaskBackupFormat.encode(backup, java.time.Instant.EPOCH)))
+    }
 }

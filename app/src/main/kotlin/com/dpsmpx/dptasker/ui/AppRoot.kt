@@ -1,5 +1,6 @@
 package com.dpsmpx.dptasker.ui
 
+import androidx.compose.material3.Switch
 import com.dpsmpx.dptasker.persist
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarDuration
@@ -79,7 +80,7 @@ fun AppRoot() {
         }
     }
     val graph = TaskerApp.graph(LocalContext.current)
-    val start = remember { Screen.valueOf(graph.settings.state.value.order.first()) }
+    val start = remember { graph.settings.state.value.run { Screen.valueOf(order.first { it !in hidden }) } }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     var screen by rememberSaveable { mutableStateOf(start) }
     BackHandler(enabled = screen != start) { screen = start }
@@ -87,7 +88,7 @@ fun AppRoot() {
         topBar = { TopAppBar(title = { Text(screen.title) }) },
         bottomBar = {
             NavigationBar {
-                for (item in prefs.order.map { Screen.valueOf(it) } + Screen.SETTINGS) {
+                for (item in prefs.order.filter { it !in prefs.hidden }.map { Screen.valueOf(it) } + Screen.SETTINGS) {
                     NavigationBarItem(
                         selected = screen == item,
                         onClick = { screen = item },
@@ -169,6 +170,7 @@ private fun SettingsScreen() {
                     }
                     require(bytes.size <= TaskBackupFormat.MAX_BYTES)
                     graph.repository.importAll(TaskBackupFormat.decode(bytes.decodeToString()))
+                    graph.repository.scheduleMorningDigest()
                 }.isSuccess,
             )
         }
@@ -189,6 +191,7 @@ private fun SettingsScreen() {
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ReminderHealth(problemsOnly = false)
+        TestReminderButton()
         Choice("Тема", listOf("Системная", "Светлая", "Тёмная"), prefs.theme) { i -> graph.settings.update { it.copy(theme = i) } }
         Choice("Цвет", listOf("Как в системе", "Зелёный", "Синий", "Фиолетовый", "Оранжевый"), prefs.accent) { i -> graph.settings.update { it.copy(accent = i) } }
         Text("Порядок разделов (первый открывается при запуске)", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -196,6 +199,9 @@ private fun SettingsScreen() {
             fun move(to: Int) = graph.settings.update { p -> p.copy(order = p.order.toMutableList().apply { add(to, removeAt(index)) }) }
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(Screen.valueOf(name).title, Modifier.weight(1f))
+                if (name != "TODAY") {
+                    Switch(checked = name !in prefs.hidden, onCheckedChange = { on -> graph.settings.update { p -> p.copy(hidden = if (on) p.hidden - name else p.hidden + name) } })
+                }
                 TextButton(onClick = { move(index - 1) }, enabled = index > 0) { Text("↑") }
                 TextButton(onClick = { move(index + 1) }, enabled = index < prefs.order.lastIndex) { Text("↓") }
             }
@@ -206,7 +212,11 @@ private fun SettingsScreen() {
             graph.settings.update { it.copy(digestHour = hours[i]) }
             persistLater { graph.repository.scheduleMorningDigest() }
         }
-        SwitchRow("Прогресс дня и целей", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
+        SwitchRow("Прогресс дня", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
+        SwitchRow("Цели на «Сегодня»", prefs.showGoals) { on -> graph.settings.update { it.copy(showGoals = on) } }
+        SwitchRow("Постоянные на «Сегодня»", prefs.showRoutine) { on -> graph.settings.update { it.copy(showRoutine = on) } }
+        SwitchRow("Впереди 7 дней", prefs.showSoon) { on -> graph.settings.update { it.copy(showSoon = on) } }
+        SwitchRow("Воскресный обзор", prefs.showReview) { on -> graph.settings.update { it.copy(showReview = on) } }
         SwitchRow("Быстрый ввод", prefs.showQuick) { on -> graph.settings.update { it.copy(showQuick = on) } }
         SwitchRow("Свайпы", prefs.swipe, "Вправо — сделано, влево — на завтра") { on -> graph.settings.update { it.copy(swipe = on) } }
         SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->

@@ -99,9 +99,6 @@ fun TodayScreen(snackbar: SnackbarHostState) {
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             item { ReminderHealth(problemsOnly = true) }
-            if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
-            if (prefs.showHeader) item { GoalsStrip(tasks) }
-            item { SundayReview(tasks, today) }
             if (prefs.showQuick) item { QuickAddBar() }
             if (due.isEmpty()) {
                 item { Text("Свободный день 🌿 Добавьте дело кнопкой «+».", Modifier.padding(24.dp)) }
@@ -118,7 +115,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                     }
                 }
             }
-            if (routine.isNotEmpty()) {
+            if (prefs.showRoutine && routine.isNotEmpty()) {
                 item(key = "routine") {
                     TextButton(onClick = { showRoutine = !showRoutine }) { Text("Постоянные, сегодня не отмечены: ${routine.size} " + if (showRoutine) "▾" else "▸") }
                 }
@@ -128,7 +125,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                     }
                 }
             }
-            if (soon.isNotEmpty()) {
+            if (prefs.showSoon && soon.isNotEmpty()) {
                 item(key = "soon") {
                     TextButton(onClick = { showSoon = !showSoon }) { Text("Впереди 7 дней: ${soon.size} " + if (showSoon) "▾" else "▸") }
                 }
@@ -141,6 +138,9 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                     }
                 }
             }
+            if (prefs.showReview) item { SundayReview(tasks, today) }
+            if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
+            if (prefs.showGoals) item { GoalsStrip(tasks) }
         }
         FloatingActionButton(onClick = { creating = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
             Icon(AppIcons.Add, contentDescription = "Новая задача")

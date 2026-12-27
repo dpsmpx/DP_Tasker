@@ -15,6 +15,7 @@ data class TaskBackup(
     val marks: List<TaskMark> = emptyList(),
     val goals: List<GoalBackup> = emptyList(),
     val goalLinks: List<GoalLinkBackup> = emptyList(),
+    val settings: Map<String, String> = emptyMap(),
 )
 
 class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -49,6 +50,7 @@ object TaskBackupFormat {
             "goals" to backup.goals.map { g ->
                 linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt, "target" to g.target, "progress" to g.progress)
             },
+            "settings" to backup.settings,
             "goalLinks" to backup.goalLinks.map { l ->
                 linkedMapOf("taskId" to l.taskId, "goalId" to l.goalId)
             },
@@ -79,6 +81,7 @@ object TaskBackupFormat {
                         progress = it.int("progress", 0),
                     )
                 },
+                settings = (root["settings"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }.orEmpty(),
                 goalLinks = o.objs("goalLinks").map {
                     GoalLinkBackup(taskId = it.string("taskId"), goalId = it.string("goalId"))
                 },

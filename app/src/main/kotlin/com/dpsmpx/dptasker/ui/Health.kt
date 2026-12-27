@@ -1,5 +1,9 @@
 package com.dpsmpx.dptasker.ui
 
+import com.dpsmpx.dptasker.platform.TaskReceiver
+import androidx.compose.material3.TextButton
+import android.widget.Toast
+import android.app.PendingIntent
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Intent
@@ -71,4 +75,25 @@ fun ReminderHealth(problemsOnly: Boolean) {
             }
         }
     }
+}
+
+/** Настоящий будильник через минуту: видно, доходят ли напоминания до закрытого приложения. */
+@Composable
+fun TestReminderButton() {
+    val context = LocalContext.current
+    TextButton(
+        onClick = {
+            val intent = Intent(context, TaskReceiver::class.java).setAction(TaskReceiver.ACTION_TEST).putExtra(TaskReceiver.EXTRA_ID, "test")
+            val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            val text = if (alarms.canScheduleExactAlarms()) {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 60_000, pending)
+                "Смахните приложение из недавних: уведомление придёт через минуту"
+            } else {
+                "Сначала разрешите точные будильники"
+            }
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        },
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) { Text("Проверить напоминание") }
 }

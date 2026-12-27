@@ -93,6 +93,7 @@ class TaskRepository(
             marks = dao.allMarks().map { it.toModel() },
             goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt, it.target, it.progress) },
             goalLinks = goalDao.allLinks().map { GoalLinkBackup(it.taskId, it.goalId) },
+            settings = settings.export(),
         )
     }
 
@@ -104,6 +105,7 @@ class TaskRepository(
             saveTaskLocked(incoming.copy(inCalendar = phone?.inCalendar ?: false, eventId = phone?.eventId, nudged = phone?.nudged))
         }
         for (mark in backup.marks) dao.upsertMark(mark.toEntity())
+        if (backup.settings.isNotEmpty()) settings.restore(backup.settings)
         for (g in backup.goals) {
             goalDao.save(GoalEntity(g.id, g.title, g.deadline, g.createdAt, g.target, g.progress))
         }

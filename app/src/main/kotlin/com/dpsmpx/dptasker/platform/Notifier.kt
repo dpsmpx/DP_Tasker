@@ -110,6 +110,15 @@ class Notifier(private val context: Context) {
         show(ID_TASK, notification, tag = "task:${task.id}")
     }
 
+    fun testReminder() {
+        val notification = Notification.Builder(context, CHANNEL_TASK_REMINDERS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Напоминания работают")
+            .setAutoCancel(true)
+            .build()
+        show(ID_TASK, notification, tag = "test")
+    }
+
     private fun show(id: Int, notification: Notification, tag: String) {
         if (manager.areNotificationsEnabled()) manager.notify(tag, id, notification)
     }
