@@ -452,8 +452,8 @@ private fun TaskHistoryBlock(task: Task) {
     val stats = TaskHistory.stats(marks.map { it.at })
     val now = rememberNowMillis(60_000L)
     var showAll by rememberSaveable { mutableStateOf(false) }
-    var adding by rememberSaveable { mutableStateOf<String?>(null) }
-    var addDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var editingMark by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<TaskMark?>(null) }
     Text(stringResource(R.string.tasks_history), style = MaterialTheme.typography.titleSmall)
     val last = stats.last
@@ -474,38 +474,23 @@ private fun TaskHistoryBlock(task: Task) {
         val index = marks.indexOf(mark)
         val gap = if (index > 0) mark.at - marks[index - 1].at else null
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable { editingMark = mark.id }) {
                 Text(DateUtils.formatDateTime(context, mark.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_ABBREV_MONTH))
+                mark.seconds?.let { seconds ->
+                    val label = if (mark.id.startsWith("pyd-")) "Сумма за день" else "Длительность"
+                    Text("$label · " + "%02d:%02d:%02d".format(seconds/3600, seconds/60%60, seconds%60),
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (gap != null) Text(stringResource(R.string.tasks_after_previous, elapsedText(context, gap)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = { deleting = mark }) { Icon(AppIcons.Delete, contentDescription = stringResource(R.string.tasks_delete_mark)) }
         }
     }
     if (newest.size > shown.size) TextButton(onClick = { showAll = true }) { Text(stringResource(R.string.tasks_more, newest.size - shown.size)) }
-    TextButton(onClick = { adding = "date" }) { Text(stringResource(R.string.tasks_add_mark)) }
-
-    when (adding) {
-        "date" -> {
-            val state = rememberDatePickerState(initialSelectedDateMillis = LocalDate.now().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-            DatePickerDialog(
-                onDismissRequest = { adding = null },
-                confirmButton = {
-                    TextButton(onClick = {
-                        addDate = state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-                        adding = if (addDate != null) "time" else null
-                    }) { Text(stringResource(R.string.ok)) }
-                },
-                dismissButton = { TextButton(onClick = { adding = null }) { Text(stringResource(R.string.cancel)) } },
-            ) { DatePicker(state) }
-        }
-        "time" -> TimePickerDialog(12, 0, onDismiss = { adding = null }) { hour, minute ->
-            val day = addDate
-            adding = null
-            if (day != null) {
-                val at = day.atTime(hour, minute).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                persistLater { repository.addMark(task.id, at) }
-            }
-        }
+    TextButton(onClick = { adding = true }) { Text(stringResource(R.string.tasks_add_mark)) }
+    if (adding) MarkEditor(task, null) { adding = false }
+    marks.find { it.id == editingMark }?.let { mark ->
+        MarkEditor(task, mark) { editingMark = null }
     }
     deleting?.let { mark ->
         AlertDialog(

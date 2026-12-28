@@ -76,7 +76,7 @@ private enum class TasksTab(val title: Int) { ALL(R.string.tasks_tab_all), PERMA
  * вверху): «Все», «Постоянные», «Доска»; поиск и сортировка; «+» — новая задача.
  */
 @Composable
-fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
+fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> Unit) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     // null — ещё не прочитано: список не рисуется, чтобы не мелькало «задач пока нет».
@@ -135,7 +135,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
             when (tab) {
                 TasksTab.ALL -> AllTab(found, query, allSort, last, byTask, now, today, snackbar) { editing = it }
                 TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, permanentSort, last, byTask, now, today, snackbar) { editing = it }
-                TasksTab.CALENDAR -> CalendarTab(found, now, today, snackbar) { editing = it }
+                TasksTab.CALENDAR -> CalendarTab(found, now, today, snackbar, onPlan) { editing = it }
                 TasksTab.BOARD -> BoardTab(found.filter { !it.done }, last, now, today) { editing = it }
             }
         }

@@ -56,6 +56,8 @@ fun GoalsScreen(snackbar: androidx.compose.material3.SnackbarHostState) {
     val links by remember { dao.links() }.collectAsStateWithLifecycle(emptyList())
     val tasks by graph.repository.allTasks.collectAsStateWithLifecycle(emptyList())
     val marks by graph.repository.marks.collectAsStateWithLifecycle(emptyList())
+    val goalList = androidx.compose.foundation.lazy.rememberLazyListState()
+    var jumpTo by rememberSaveable { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
     val today = rememberToday()
@@ -64,6 +66,13 @@ fun GoalsScreen(snackbar: androidx.compose.material3.SnackbarHostState) {
     val models = meters.map { m -> m.model(meterLinks.filter { it.meterId == m.id }.map { it.taskId }) }
     var mode by rememberSaveable { mutableStateOf(0) }
     var meterId by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(mode, jumpTo, goals) {
+        if (mode == 1 && jumpTo.isNotEmpty()) {
+            val position = goals.indexOfFirst { it.id == jumpTo }
+            if (position >= 0) goalList.scrollToItem(position)
+            jumpTo = ""
+        }
+    }
     val newId = rememberSaveable { mutableStateOf("") }
     var choose by rememberSaveable { mutableStateOf(false) }
     fun newMeter() {
@@ -84,7 +93,7 @@ fun GoalsScreen(snackbar: androidx.compose.material3.SnackbarHostState) {
     Column(Modifier.fillMaxSize()) {
         Modes(listOf("Обзор","Все цели","Показатели"),mode) { mode=it }
         Box(Modifier.weight(1f)) {
-        if (mode == 0) Overview(goals,models,tasks,marks,{ expanded=it;mode=1 },{ meterId=it.id },{ mode=it },{ creating=true })
+        if (mode == 0) Overview(goals,models,tasks,marks,{ expanded=it; jumpTo=it; mode=1 },{ meterId=it.id },{ mode=it },{ creating=true })
         else if (mode == 2) LazyColumn(contentPadding = PaddingValues(start=12.dp,end=12.dp,top=12.dp,bottom=96.dp)) {
             if (models.isEmpty()) item { Text("Добавьте показатель кнопкой «+».") }
             items(models, key={it.id}) { m ->
@@ -94,6 +103,7 @@ fun GoalsScreen(snackbar: androidx.compose.material3.SnackbarHostState) {
         } else
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = goalList,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

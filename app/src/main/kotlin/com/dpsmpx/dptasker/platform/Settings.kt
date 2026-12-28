@@ -17,6 +17,8 @@ data class Prefs(
     val theme: Int = 0,
     val accent: Int = 0,
     val order: List<String> = listOf("TODAY", "TASKS", "GOALS", "STATS"),
+    val focusGoal: String = "",
+    val focusMeters: List<String> = emptyList(),
     val showHeader: Boolean = true,
     val showTimer: Boolean = true,
     val showQuick: Boolean = true,
@@ -42,6 +44,8 @@ class Settings(context: Context) {
             theme = store.getInt("theme", 0),
             accent = store.getInt("accent", 0),
             order = store.getString("order", null)?.split(",") ?: Prefs().order,
+            focusGoal = store.getString("focusGoal", "").orEmpty(),
+            focusMeters = listOfNotNull(store.getString("meter1", null), store.getString("meter2", null)),
             showHeader = store.getBoolean("showHeader", true),
             showTimer = store.getBoolean("showTimer", true),
             showQuick = store.getBoolean("showQuick", true),
@@ -64,6 +68,9 @@ class Settings(context: Context) {
             "dayEnd" to "$dayEnd",
             "dayGap" to "$dayGap",
             "advanced" to "$advanced",
+            "focusGoal" to focusGoal,
+            "meter1" to focusMeters.getOrNull(0).orEmpty(),
+            "meter2" to focusMeters.getOrNull(1).orEmpty(),
             "showHeader" to "$showHeader",
             "showTimer" to "$showTimer",
             "showQuick" to "$showQuick",
@@ -89,6 +96,8 @@ class Settings(context: Context) {
             dayEnd = number("dayEnd", p.dayEnd).coerceIn(0,1439),
             dayGap = number("dayGap", p.dayGap).coerceIn(0,60),
             advanced = flag("advanced", p.advanced),
+            focusGoal = saved["focusGoal"] ?: p.focusGoal,
+            focusMeters = if ("meter1" in saved) listOfNotNull(saved["meter1"],saved["meter2"]).filter { it.isNotBlank() }.distinct() else p.focusMeters,
             showHeader = flag("showHeader", p.showHeader),
             showTimer = flag("showTimer", p.showTimer),
             showQuick = flag("showQuick", p.showQuick),
@@ -112,6 +121,9 @@ class Settings(context: Context) {
         val calendar = new.taskCalendar
         val editor = store.edit()
         if (calendar != null) editor.putLong("taskCalendar", calendar) else editor.remove("taskCalendar")
+        editor.putString("focusGoal",new.focusGoal)
+        editor.putString("meter1",new.focusMeters.getOrNull(0))
+        editor.putString("meter2",new.focusMeters.getOrNull(1))
         editor.putInt("dayStart", new.dayStart)
         editor.putInt("dayEnd", new.dayEnd)
         editor.putInt("dayGap", new.dayGap)

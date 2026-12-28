@@ -120,7 +120,7 @@ internal fun ColumnScope.DayPlanScreen(
     val pool = available.filter { it.plan != null }
     val candidates = pool.filter { it.plan?.required == true || it.id !in excluded }
     val names = available.associateBy { it.id }
-    val accepted = schedule?.blocks.orEmpty().filter { it.id in names }
+    val accepted = schedule?.blocks.orEmpty().filter { names[it.id]?.plan != null }
     val pending = preview || schedule == null
     val retained = accepted.filter { it.start < minute }
     val after =

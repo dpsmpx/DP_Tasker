@@ -104,6 +104,11 @@ class TaskRepository(
     }
     val marks: Flow<List<TaskMark>> = dao.marks().map { list -> list.map { it.toModel() } }
 
+    val widgetAgenda = kotlinx.coroutines.flow.combine(tasks, schedule, marks) { items, plan, history ->
+        val day = LocalDate.now()
+        agenda(items, plan, day, history.filter { it.onDay(day) }.mapTo(hashSetOf()) { it.taskId })
+    }
+
     private suspend fun <T> locked(block: suspend () -> T): T = mutex.withLock { block() }
 
     /** После перезагрузки, смены времени и при запуске: напоминания ставятся заново. */
@@ -346,11 +351,29 @@ class TaskRepository(
         }
     }
 
-    /** Отметка задним числом (D-033): «забыл отметить вовремя». */
-    suspend fun addMark(taskId: String, at: Long) = locked {
-        val task = dao.task(taskId)?.toModel() ?: return@locked
-        dao.upsertMark(TaskMark(UUID.randomUUID().toString(), taskId, at).toEntity())
-        scheduleNudge(task)
+    /** Manual history edits never advance a repeat or finish an open task. */
+    suspend fun recordMark(taskId: String, original: TaskMark?, at: Long, seconds: Long?): Boolean = locked {
+        val current = now()
+        if (at > current && at != original?.at) return@locked false
+        val task = dao.task(taskId)?.toModel() ?: return@locked false
+        val zone = ZoneId.systemDefault()
+        rotateMeters(Instant.ofEpochMilli(current).atZone(zone).toLocalDate())
+        val saved = db.withTransaction {
+            val result = if (original == null) {
+                TaskMark(UUID.randomUUID().toString(), taskId, at, seconds, task.plan?.minutes,
+                    task.title, Instant.ofEpochMilli(at).atZone(zone).toLocalDate())
+            } else {
+                if (original.taskId != taskId || dao.mark(original.id)?.toModel() != original)
+                    return@withTransaction false
+                if (task.done && task.doneAt == original.at && original.at != at)
+                    dao.upsertTask(task.copy(doneAt=at).toEntity())
+                original.corrected(at, seconds, current, zone)
+            }
+            dao.upsertMark(result.toEntity())
+            true
+        }
+        if (saved) scheduleNudge(task)
+        saved
     }
 
     /** Удалить ошибочную отметку; у обычной задачи «сделано» это не отменяет. */

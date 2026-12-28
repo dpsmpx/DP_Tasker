@@ -39,7 +39,7 @@ import java.util.Locale
 
 /** Месяц: точки — сколько дел на день; ниже дела выбранного дня и быстрое добавление на него. */
 @Composable
-internal fun CalendarTab(tasks: List<Task>, now: Long, today: LocalDate, snackbar: SnackbarHostState, onOpen: (Task) -> Unit) {
+internal fun CalendarTab(tasks: List<Task>, now: Long, today: LocalDate, snackbar: SnackbarHostState, onPlan: () -> Unit, onOpen: (Task) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var monthText by rememberSaveable { mutableStateOf(today.withDayOfMonth(1).toString()) }
@@ -99,7 +99,12 @@ internal fun CalendarTab(tasks: List<Task>, now: Long, today: LocalDate, snackba
                 }
             }
         }
-        item { GroupTitle(TimeText.date(context, selected)) }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                GroupTitle(TimeText.date(context, selected))
+                if (selected == today) TextButton(onClick = onPlan) { Text("План дня") }
+            }
+        }
         item { QuickAddBar(defaultDate = selected) }
         items(open.filter { it.occursOn(selected) }.sortedBy { it.time }, key = { it.id }) { task ->
             TaskRow(task, 0, open, false, null, now, today, snackbar, onToggle = {}, onDone = {

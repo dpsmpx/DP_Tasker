@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 /** Главный экран: только то, что требует внимания сегодня. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(snackbar: SnackbarHostState) {
+fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     val scope = rememberCoroutineScope()
@@ -66,9 +66,10 @@ fun TodayScreen(snackbar: SnackbarHostState) {
     var creating by remember { mutableStateOf(false) }
     val tasks = loaded ?: return
     val open = tasks.filter { !it.done }
-    val due = open.filter { task -> !task.permanent && task.date?.let { it <= today } == true }
-        .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
-    val (late, current) = due.partition { task -> task.date?.let { it < today } == true }
+    val schedule by graph.repository.schedule.collectAsStateWithLifecycle(null)
+    val doneToday = remember(marks,today) { marks.filter { it.onDay(today) }.mapTo(hashSetOf()) { it.taskId } }
+    val (due, blocks) = remember(tasks, schedule, today, doneToday) { agenda(tasks, schedule, today, doneToday) }
+    val late = due.filter { it.date?.isBefore(today) == true }
     var moving by remember { mutableStateOf<Task?>(null) }
     val dock = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
@@ -86,8 +87,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
 
     var showSoon by rememberSaveable { mutableStateOf(false) }
     var showRoutine by rememberSaveable { mutableStateOf(true) }
-    val doneToday = marks.filter { it.onDay(today) }.map { it.taskId }.toSet()
-    val routine = open.filter { it.permanent && it.id !in doneToday }
+    val routine = open.filter { it.permanent && it.id !in doneToday && it.id !in blocks }
     val soon = open.filter { task -> !task.permanent && task.date?.let { it > today && it <= today.plusDays(7) } == true }
         .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
     // Повторяющиеся не двигаются: сместилось бы расписание.
@@ -102,20 +102,19 @@ fun TodayScreen(snackbar: SnackbarHostState) {
         }
     }
 
-    var mode by rememberSaveable { mutableStateOf(0) }
     var extra by rememberSaveable { mutableStateOf(false) }
     var journal by rememberSaveable { mutableStateOf(false) }
     var timer by remember { mutableStateOf<Task?>(null) }
     var random by rememberSaveable { mutableStateOf(false) }
     val session by graph.repository.timer.collectAsStateWithLifecycle(null)
-    val schedule by graph.repository.schedule.collectAsStateWithLifecycle(null)
-    val blocks = schedule?.takeIf { it.date == today }?.blocks.orEmpty().associateBy { it.id }
     val remaining = due.count { it.id !in doneToday }
     Column(Modifier.fillMaxSize().imePadding()) {
         DayHeader(today, doneToday.size, remaining + doneToday.size, prefs.showHeader) { journal = true }
-        Modes(listOf("Список", "План"), mode) { mode = it }
+        Modes(listOf("Список", "План"), mode, onMode)
         if (mode == 1) {
-            DayPlanScreen(tasks, marks, today, schedule, snackbar, { editing = it }, { timer = it })
+            dock.SaveableStateProvider("plan-$today") {
+                DayPlanScreen(tasks, marks, today, schedule, snackbar, { editing = it }, { timer = it })
+            }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
                 item { ReminderHealth(problemsOnly = true) }
@@ -124,7 +123,7 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                     TextButton(onClick = ::moveOverdue) { Text("Перенести просроченные на сегодня · ${movable.size}") }
                 }
                 items(due, key = { it.id }) { task ->
-                    val overdue = task.date!! < today
+                    val overdue = task.date?.isBefore(today) == true
                     val block = blocks[task.id]
                     val info = listOfNotNull(
                         block?.let { clock(it.start) + "–" + clock(it.end) },
@@ -133,10 +132,12 @@ fun TodayScreen(snackbar: SnackbarHostState) {
                             ?: task.plan?.fixed?.let { "Начало в ${clock(it)}" }
                     ).joinToString(" · ")
                     val complete = { markDone(context, scope, snackbar, task) }
-                    Swipe(prefs.swipe, onRight = complete, onLeft = { postpone(task) }) {
+                    Swipe(prefs.swipe, onRight = complete, onLeft = {
+                        if (task.permanent) editing = task else postpone(task)
+                    }) {
                         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
                             TodayRow(task, info, overdue, complete, { editing = task }, { timer = task }) {
-                                if (task.repeat == TaskRepeat.None) moving = task else editing = task
+                                if (!task.permanent && task.repeat == TaskRepeat.None) moving = task else editing = task
                             }
                         }
                     }

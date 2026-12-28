@@ -5,18 +5,21 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dpsmpx.dptasker.*
 import com.dpsmpx.dptasker.data.TimerEntity
 import com.dpsmpx.dptasker.model.*
+import com.dpsmpx.dptasker.platform.TimeText
 import java.time.*
 import kotlinx.coroutines.launch
 
@@ -243,17 +246,26 @@ internal fun JournalRows(tasks: List<Task>, rows: List<TaskMark>) {
 }
 
 @Composable
-private fun MarkRow(m: TaskMark, task: Task?, shownDay: LocalDate? = null) {
+private fun MarkRow(
+    m: TaskMark,
+    task: Task?,
+    shownDay: LocalDate? = null,
+    seconds: Long? = m.seconds,
+) {
+    var edit by rememberSaveable(m.id) { mutableStateOf(false) }
+    if (edit && task != null) MarkEditor(task, m) { edit = false }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .clickable(enabled = task != null && (!m.imported || m.seconds != null)) { edit = true }
+            .heightIn(min = 54.dp)
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(m.title ?: task?.title ?: "Архивная запись")
             val time =
                 when {
-                    m.id.startsWith("pyd-") ->
-                        if (m.seconds != null) "Импорт · сумма за день" else "Импорт"
+                    m.imported -> if (m.seconds != null) "Импорт · сумма за день" else "Импорт"
                     shownDay != null && shownDay != m.day() -> "Завершено ${m.day()}"
                     else ->
                         Instant.ofEpochMilli(m.at)
@@ -276,7 +288,7 @@ private fun MarkRow(m: TaskMark, task: Task?, shownDay: LocalDate? = null) {
             )
         }
         Text(
-            m.seconds?.let(::duration) ?: "Без замера",
+            seconds?.let(::duration) ?: if (m.imported) "—" else "Без замера",
             style = MaterialTheme.typography.labelLarge,
         )
     }
@@ -284,49 +296,326 @@ private fun MarkRow(m: TaskMark, task: Task?, shownDay: LocalDate? = null) {
 
 @Composable
 internal fun HistoryScreen(tasks: List<Task>, marks: List<TaskMark>, timed: Boolean) {
-    val all by
-        TaskerApp.graph(LocalContext.current).repository.allTasks.collectAsStateWithLifecycle(tasks)
+    val context = LocalContext.current
+    val all by TaskerApp.graph(context).repository.allTasks.collectAsStateWithLifecycle(tasks)
     val today = rememberToday()
     val names = remember(all) { all.associateBy { it.id } }
-    val days =
-        remember(marks, timed) {
-            val grouped = sortedMapOf<LocalDate, MutableList<TaskMark>>(reverseOrder())
-            for (m in marks.asReversed()) {
-                if (timed && m.seconds == null) continue
-                val parts = if (timed) m.byDay?.seconds() else null
-                if (parts == null) grouped.getOrPut(m.day()) { mutableListOf() }.add(m)
-                else
-                    for ((date, seconds) in parts) {
-                        grouped
-                            .getOrPut(date) { mutableListOf() }
-                            .add(m.copy(seconds = seconds, byDay = null))
-                    }
-            }
-            grouped
+    var period by rememberSaveable { mutableStateOf(1) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf<String?>(null) }
+    val start =
+        when (period) {
+            0 -> today
+            1 -> today.minusDays(6)
+            2 -> today.minusDays(29)
+            else -> null
         }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
-        if (timed && marks.isNotEmpty())
-            item {
-                Text(
-                    "С замером · ${marks.count { it.seconds != null }} из ${marks.size}",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(bottom = 12.dp),
+    val filter = query.trim()
+    val summary by
+        produceState<JournalReport?>(null, marks, names, today, start, timed, filter) {
+            value =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val rows =
+                        if (filter.isEmpty()) marks
+                        else
+                            marks.filter {
+                                it.title?.contains(filter, true) == true ||
+                                    names[it.taskId]?.title?.contains(filter, true) == true
+                            }
+                    journalReport(rows, start, today, timed)
+                }
+        }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (searching)
+                OutlinedTextField(
+                    query,
+                    { query = it },
+                    Modifier.weight(1f),
+                    placeholder = { Text("Поиск по задачам") },
+                    singleLine = true,
                 )
+            else {
+                var periods by remember { mutableStateOf(false) }
+                Box(Modifier.weight(1f)) {
+                    TextButton(onClick = { periods = true }) {
+                        Text(
+                            listOf("Сегодня", "Последние 7 дней", "Последние 30 дней", "Всё время")[
+                                period]
+                        )
+                        Icon(AppIcons.ExpandMore, "Период")
+                    }
+                    DropdownMenu(expanded = periods, onDismissRequest = { periods = false }) {
+                        listOf("Сегодня", "Последние 7 дней", "Последние 30 дней", "Всё время")
+                            .forEachIndexed { index, label ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        period = index
+                                        periods = false
+                                    },
+                                )
+                            }
+                    }
+                }
             }
-        if (days.isEmpty())
-            item { Text(if (timed) "Завершите задачу с таймером." else "Пока нет отметок.") }
-        for ((day, entries) in days) {
-            item {
-                val total = entries.sumOf { it.seconds ?: 0L }
-                Text(
-                    (if (day == today) "Сегодня" else day.toString()) +
-                        " · " +
-                        if (timed) duration(total) else "Отметок · ${entries.size}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            IconButton(
+                onClick = {
+                    searching = !searching
+                    query = ""
+                }
+            ) {
+                if (searching) Icon(AppIcons.Close, "Закрыть поиск")
+                else Icon(AppIcons.Search, "Найти задачу")
             }
-            items(entries, key = { "$day/${it.id}" }) { MarkRow(it, names[it.taskId], day) }
+            if (!timed)
+                IconButton(onClick = { choosing = true }) { Icon(AppIcons.Add, "Добавить отметку") }
+        }
+        val report = summary
+        if (report == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        key(period, query, timed) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                if (timed && (report.completed > 0 || report.days.isNotEmpty()))
+                    item {
+                        SurfaceCard {
+                            Column(
+                                Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    "Учтено за период",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    duration(report.totalSeconds),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                                Text(
+                                    "С замером · ${report.measured} из ${report.completed}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (report.compared > 0) {
+                                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        "С оценкой и замером · ${report.compared}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    FlowRow(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("План  ${duration(report.plannedSeconds)}")
+                                        Text(
+                                            "Факт  ${duration(report.actualSeconds)}",
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                if (report.days.isEmpty())
+                    item {
+                        Text(
+                            when {
+                                query.isNotBlank() -> "Совпадений за этот период нет."
+                                timed -> "За этот период нет замеров."
+                                else -> "Нет отметок за этот период. Добавьте запись кнопкой «+»."
+                            },
+                            Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                for ((day, entries) in report.days) {
+                    item {
+                        val total = entries.sumOf { it.seconds ?: 0L }
+                        Text(
+                            (if (day == today) "Сегодня" else TimeText.date(context, day)) +
+                                " · " +
+                                if (timed) duration(total) else "Отметок · ${entries.size}",
+                            modifier = Modifier.padding(top = 14.dp, bottom = 4.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    items(entries, key = { "$day/${it.mark.id}" }) { entry ->
+                        MarkRow(entry.mark, names[entry.mark.taskId], day, entry.seconds)
+                    }
+                }
+            }
+        }
+    }
+    if (choosing)
+        FormPage("Добавить отметку", { choosing = false }) {
+            var filter by rememberSaveable { mutableStateOf("") }
+            OutlinedTextField(
+                filter,
+                { filter = it },
+                Modifier.fillMaxWidth(),
+                label = { Text("Название задачи") },
+                singleLine = true,
+            )
+            val found = tasks.filter { it.title.contains(filter.trim(), true) }
+            if (found.isEmpty()) Text("Задачи не найдены.")
+            for (task in found) OptionRow(
+                task.title,
+                if (task.permanent) "Постоянная" else task.date?.toString().orEmpty(),
+            ) {
+                choosing = false
+                adding = task.id
+            }
+        }
+    names[adding]?.let { task -> MarkEditor(task, null) { adding = null } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MarkEditor(task: Task, original: TaskMark?, close: () -> Unit) {
+    val context = LocalContext.current
+    val repo = TaskerApp.graph(context).repository
+    val scope = rememberCoroutineScope()
+    val zone = remember { ZoneId.systemDefault() }
+    val initial = rememberSaveable { original?.at ?: System.currentTimeMillis() }
+    val local = Instant.ofEpochMilli(initial).atZone(zone)
+    val originDay = original?.day(zone) ?: local.toLocalDate()
+    var date by rememberSaveable { mutableStateOf(originDay) }
+    var minute by rememberSaveable { mutableStateOf(local.toLocalTime().toSecondOfDay() / 60) }
+    var pickDate by rememberSaveable { mutableStateOf(false) }
+    var measured by rememberSaveable { mutableStateOf(original?.seconds != null) }
+    val source = original?.seconds ?: 0
+    var hours by rememberSaveable { mutableStateOf((source / 3600).toString()) }
+    var minutes by rememberSaveable { mutableStateOf((source / 60 % 60).toString()) }
+    var seconds by rememberSaveable { mutableStateOf((source % 60).toString()) }
+    var saving by remember { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf("") }
+    val at =
+        if (date == originDay && minute == local.toLocalTime().toSecondOfDay() / 60) initial
+        else
+            date.atStartOfDay().plusMinutes(minute.toLong()).atZone(zone).toInstant().toEpochMilli()
+    val elapsed =
+        if (measured)
+            (hours.toLongOrNull() ?: 0) * 3600 +
+                (minutes.toLongOrNull() ?: 0) * 60 +
+                (seconds.toLongOrNull() ?: 0)
+        else null
+    val imported = original?.imported == true
+    val title = if (original == null) "Новая отметка" else "Изменить отметку"
+    FormPage(
+        title,
+        { if (!saving) close() },
+        {
+            if (!saving) {
+                when {
+                    measured &&
+                        ((minutes.toIntOrNull() ?: 0) > 59 || (seconds.toIntOrNull() ?: 0) > 59) ->
+                        error = "Минуты и секунды должны быть от 0 до 59."
+                    at > System.currentTimeMillis() && at != original?.at ->
+                        error = "Время выполнения ещё не наступило."
+                    else -> {
+                        saving = true
+                        scope.launch {
+                            try {
+                                if (persist { repo.recordMark(task.id, original, at, elapsed) })
+                                    close()
+                                else error = "Запись изменилась. Откройте её заново."
+                            } catch (_: Exception) {
+                                error = "Не удалось сохранить отметку."
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+        Text(original?.title ?: task.title, style = MaterialTheme.typography.titleLarge)
+        if (imported) {
+            Text("Импорт · $date")
+            Text(
+                if (original.seconds != null)
+                    "Исходный файл содержит только суточную сумму времени. Здесь можно уточнить её за весь день."
+                else "В исходном файле нет отдельного замера для этого выполнения."
+            )
+        } else {
+            OptionRow("Дата выполнения", date.toString()) { pickDate = true }
+            TimeField("Завершено", minute) { minute = it }
+        }
+        if (!imported || original.seconds != null) {
+            if (imported) Text("Время за день")
+            else SwitchRow("Указать длительность", measured) { measured = it }
+            if (measured) {
+                @Composable
+                fun Field(
+                    value: String,
+                    label: String,
+                    mod: Modifier,
+                    length: Int,
+                    set: (String) -> Unit,
+                ) {
+                    OutlinedTextField(
+                        value,
+                        { input -> set(input.filter { it in '0'..'9' }.take(length)) },
+                        modifier = mod,
+                        label = { Text(label) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field(hours, "Часы", Modifier.weight(1f), 6) { hours = it }
+                    Field(minutes, "Мин", Modifier.weight(1f), 2) { minutes = it }
+                    Field(seconds, "Сек", Modifier.weight(1f), 2) { seconds = it }
+                }
+            }
+        }
+        if (original?.byDay != null && (date != originDay || elapsed != original.seconds)) {
+            Text(
+                "После правки всё время будет отнесено к дате завершения. Прежняя разбивка по дням исчезнет.",
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (!imported)
+            Text(
+                "Запись обновит историю и дневной прогресс. Срок, повтор и статус задачи сохранятся.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+    if (pickDate) {
+        val picker =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            )
+        DatePickerDialog(
+            onDismissRequest = { pickDate = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        picker.selectedDateMillis?.let {
+                            date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+                        }
+                        pickDate = false
+                    }
+                ) {
+                    Text("Выбрать")
+                }
+            },
+            dismissButton = { TextButton(onClick = { pickDate = false }) { Text("Отмена") } },
+        ) {
+            DatePicker(picker)
         }
     }
 }

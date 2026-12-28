@@ -51,7 +51,7 @@ class TaskReceiver : BroadcastReceiver() {
                         }
                     }
                 }
-                TaskWidget.update(context, graph.repository.tasks.first())
+                TaskWidget.update(context, graph.repository.widgetAgenda.first())
             } finally {
                 result.finish()
             }

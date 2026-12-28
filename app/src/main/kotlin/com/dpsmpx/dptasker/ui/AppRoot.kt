@@ -85,6 +85,7 @@ fun AppRoot() {
     val start = remember { graph.settings.state.value.run { Screen.valueOf(order.first { it !in hidden }) } }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     var screen by rememberSaveable { mutableStateOf(start) }
+    var todayMode by rememberSaveable { mutableStateOf(0) }
     BackHandler(enabled = screen != start) { screen = start }
     Scaffold(
         topBar = { if (screen != Screen.TODAY) TopAppBar(title = { Text(screen.title) }) },
@@ -106,8 +107,8 @@ fun AppRoot() {
         Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
             tabs.SaveableStateProvider(screen.name) {
             when (screen) {
-                Screen.TODAY -> TodayScreen(snackbar)
-                Screen.TASKS -> TasksScreen(snackbar)
+                Screen.TODAY -> TodayScreen(snackbar, todayMode) { todayMode = it }
+                Screen.TASKS -> TasksScreen(snackbar) { todayMode = 1; screen = Screen.TODAY }
                 Screen.STATS -> StatsScreen()
                 Screen.GOALS -> GoalsScreen(snackbar)
                 Screen.SETTINGS -> SettingsScreen()

@@ -32,7 +32,70 @@ internal fun Overview(
     val today = rememberToday()
     val dao = TaskerApp.graph(LocalContext.current).goals
     val links by remember(dao) { dao.links() }.collectAsStateWithLifecycle(emptyList())
-    val ordered = goals.sortedByDescending { it.daily }
+    val settings = TaskerApp.graph(LocalContext.current).settings
+    val prefs by settings.state.collectAsStateWithLifecycle()
+    val ordered =
+        goals.sortedWith(
+            compareByDescending<GoalEntity> { it.id == prefs.focusGoal }
+                .thenByDescending { it.daily }
+        )
+    val pinned = prefs.focusMeters.mapNotNull { id -> metrics.find { it.id == id } }
+    val featured = pinned.ifEmpty { metrics.take(2) }
+    var customizing by rememberSaveable { mutableStateOf(false) }
+    if (customizing) {
+        var goal by rememberSaveable {
+            mutableStateOf(goals.find { it.id == prefs.focusGoal }?.id.orEmpty())
+        }
+        var chosen by rememberSaveable { mutableStateOf(pinned.map { it.id }) }
+        FormPage(
+            "Настроить обзор",
+            { customizing = false },
+            {
+                settings.update { it.copy(focusGoal = goal, focusMeters = chosen) }
+                customizing = false
+            },
+        ) {
+            Text("Главная цель", style = MaterialTheme.typography.titleMedium)
+            @Composable
+            fun Choice(id: String, name: String) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { goal = id }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(id == goal, null)
+                    Text(name, Modifier.padding(start = 12.dp))
+                }
+            }
+            Choice("", "Автоматически")
+            for (g in goals) Choice(g.id, g.title)
+            if (metrics.isNotEmpty()) {
+                HorizontalDivider()
+                Text(
+                    "Показатели · ${chosen.size} из 2",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "Выберите один или два. Без выбора появятся первые два по алфавиту.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                for (m in metrics) {
+                    val checked = m.id in chosen
+                    val enabled = checked || chosen.size < 2
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = enabled) {
+                                chosen = if (checked) chosen - m.id else chosen + m.id
+                            }
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked, null, enabled = enabled)
+                        Text(m.title, Modifier.padding(start = 12.dp))
+                    }
+                }
+            }
+        }
+    }
     @Composable
     fun goalRow(goal: GoalEntity) {
         val ids = links.filter { it.goalId == goal.id }.map { it.taskId }
@@ -84,10 +147,19 @@ internal fun Overview(
         ordered.firstOrNull()?.let { first -> item { SurfaceCard { goalRow(first) } } }
         if (goals.isEmpty())
             item { OptionRow("Создать первую цель", icon = AppIcons.Add) { create() } }
-        item { OptionRow("Показатели", icon = AppIcons.Sort) { mode(2) } }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    OptionRow("Показатели", icon = AppIcons.Sort) { mode(2) }
+                }
+                IconButton(onClick = { customizing = true }) {
+                    Icon(AppIcons.Settings, "Настроить обзор")
+                }
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (m in metrics.take(2)) {
+                for (m in featured) {
                     val count = dailyCount(m.taskIds, tasks, marks, today)
                     val value = m.score(count)
                     Card(onClick = { openMeter(m) }, modifier = Modifier.weight(1f)) {
