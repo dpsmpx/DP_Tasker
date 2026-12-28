@@ -98,6 +98,8 @@ data class Task(
     val inCalendar: Boolean = false,
     val eventId: Long? = null,
     val nudged: Long? = null,
+    val archived: Boolean = false,
+    val plan: PlanRule? = null,
 ) {
     companion object {
         const val MAX_TITLE = 300
@@ -109,7 +111,16 @@ data class Task(
 enum class TaskLevel { NONE, LOW, MEDIUM, HIGH }
 
 /** Отметка «сделано» (D-033): когда, мс UTC. Отметки не меняются — добавляются и удаляются. */
-data class TaskMark(val id: String, val taskId: String, val at: Long)
+data class TaskMark(
+    val id: String, val taskId: String, val at: Long,
+    val seconds: Long? = null, val planned: Int? = null, val title: String? = null,
+    val date: LocalDate? = null,
+    val byDay: TimeParts? = null,
+) {
+    init {
+        require(byDay == null || byDay.total / 1000 == seconds)
+    }
+}
 
 /** Что было на самом деле: сколько раз, когда последний, обычный, самый короткий и самый длинный промежуток. */
 data class TaskStats(val count: Int, val last: Long?, val average: Long?, val shortest: Long?, val longest: Long?)

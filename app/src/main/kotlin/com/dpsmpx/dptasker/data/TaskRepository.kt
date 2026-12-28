@@ -1,6 +1,9 @@
 package com.dpsmpx.dptasker.data
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.dpsmpx.dptasker.model.*
+import android.os.SystemClock
 import android.os.UserManager
 import com.dpsmpx.dptasker.model.GoalBackup
 import com.dpsmpx.dptasker.model.GoalLinkBackup
@@ -31,7 +34,7 @@ import kotlinx.coroutines.sync.withLock
 /** Единственная точка изменения задач: база, напоминания и календарь меняются вместе. */
 class TaskRepository(
     private val context: Context,
-    db: TaskDatabase,
+    private val db: TaskDatabase,
     private val scheduler: Scheduler,
     private val notifier: Notifier,
     private val settings: Settings,
@@ -42,7 +45,63 @@ class TaskRepository(
     private val goalDao = db.goals()
     private val mutex = Mutex()
 
-    val tasks: Flow<List<Task>> = dao.tasks().map { list -> list.map { it.toModel() } }
+    val allTasks = dao.tasks().map { list -> list.map { it.toModel() } }
+    val tasks = allTasks.map { list -> list.filterNot { it.archived } }
+    val timer = dao.timer()
+    val schedule = dao.schedule().map { row -> row?.let { Schedule.decode(it.value) } }
+
+    suspend fun applyPlan(plan: Schedule) = locked { dao.setPlan(SavedDay(plan.encode())) }
+
+    suspend fun archive(id: String, archived: Boolean) = locked {
+        val task = dao.task(id)?.toModel() ?: return@locked
+        if (archived && dao.activeTimer()?.taskId == id) return@locked
+        saveTaskLocked(task.copy(archived = archived))
+    }
+
+    private suspend fun replaceLinks(id: String, goals: List<String>?, meters: List<String>?) {
+        if (goals != null) {
+            goalDao.unlink(id)
+            goals.distinct().forEach { goalDao.link(GoalLinkEntity(id,it)) }
+        }
+        if (meters != null) {
+            goalDao.unlinkMeters(id)
+            meters.distinct().forEach { goalDao.connect(MeterLink(id,it)) }
+        }
+    }
+
+    private suspend fun meterModels(): List<Meter> {
+        val links = goalDao.allMeterLinks().groupBy { it.meterId }
+        return goalDao.allMeters().map { row -> row.model(links[row.id].orEmpty().map { it.taskId }) }
+    }
+
+    suspend fun saveMeter(m: Meter) = locked {
+        db.withTransaction { storeMeter(m) }
+    }
+
+    private suspend fun storeMeter(m: Meter) {
+        goalDao.saveMeter(MeterEntity(m.id,m.title,m.base,m.min,m.max,m.low,m.high,m.day))
+        goalDao.clearMeter(m.id)
+        m.taskIds.distinct().forEach { goalDao.connect(MeterLink(it,m.id)) }
+    }
+
+    suspend fun removeMeter(id: String) = locked {
+        db.withTransaction { goalDao.clearMeter(id); goalDao.deleteMeter(id) }
+    }
+
+    suspend fun updateDay(today: LocalDate) = locked { rotateMeters(today) }
+
+    private suspend fun rotateMeters(today: LocalDate) {
+        val stale = meterModels().filter { it.day < today.toEpochDay() }
+        if (stale.isEmpty()) return
+        val tasks = dao.allTasks().map { it.toModel() }
+        val marks = dao.allMarks().map { it.toModel() }
+        db.withTransaction {
+            for (m in stale) {
+                val count = dailyCount(m.taskIds, tasks, marks, LocalDate.ofEpochDay(m.day))
+                goalDao.saveMeter(MeterEntity(m.id,m.title,m.score(count),m.min,m.max,m.low,m.high,today.toEpochDay()))
+            }
+        }
+    }
     val marks: Flow<List<TaskMark>> = dao.marks().map { list -> list.map { it.toModel() } }
 
     private suspend fun <T> locked(block: suspend () -> T): T = mutex.withLock { block() }
@@ -66,7 +125,7 @@ class TaskRepository(
     private suspend fun showMorningDigestLocked() {
         val today = LocalDate.now()
         memory.digestDay = today.toEpochDay()
-        val open = dao.allTasks().map { it.toModel() }.filter { !it.done && !it.permanent }
+        val open = dao.allTasks().map { it.toModel() }.filter { !it.archived && !it.done && !it.permanent }
         val overdue = open.filter { task -> task.date?.isBefore(today) == true }.sortedBy { it.date }
         val forToday = open.filter { it.date == today }
         notifier.morningDigest(forToday, overdue)
@@ -87,18 +146,40 @@ class TaskRepository(
         scheduler.setMorningDigest(next.toInstant().toEpochMilli())
     }
 
-    suspend fun exportAll(): TaskBackup = locked {
+    suspend fun exportAll(): TaskBackup = locked { snapshot() }
+
+    suspend fun importPydroid(data: TaskBackup) = locked {
+        val current = snapshot()
+        val tmp = java.io.File(context.filesDir,"before-pydroid.tmp")
+        tmp.writeText(TaskBackupFormat.encode(current,Instant.now()))
+        check(tmp.renameTo(java.io.File(context.filesDir,"before-pydroid.json")))
+        db.withTransaction {
+            val ids = current.tasks.mapTo(hashSetOf()) { it.id }
+            val goals = current.goals.mapTo(hashSetOf()) { it.id }
+            val meters = current.meters.mapTo(hashSetOf()) { it.id }
+            val marks = current.marks.mapTo(hashSetOf()) { it.id }
+            for (t in data.tasks) if (t.id !in ids) dao.upsertTask(t.toEntity())
+            for (m in data.marks) if (m.id !in marks) dao.upsertMark(m.toEntity())
+            for (g in data.goals) if (g.id !in goals) goalDao.save(GoalEntity(g.id,g.title,g.deadline,g.createdAt,daily=true))
+            for (l in data.goalLinks) if (l.taskId !in ids || l.goalId !in goals) goalDao.link(GoalLinkEntity(l.taskId,l.goalId))
+            for (m in data.meters) if (m.id !in meters) storeMeter(m)
+        }
+    }
+
+    private suspend fun snapshot(): TaskBackup =
         TaskBackup(
             tasks = dao.allTasks().map { it.toModel() },
             marks = dao.allMarks().map { it.toModel() },
-            goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt, it.target, it.progress) },
+            goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt, it.target, it.progress, it.daily) },
+            meters = meterModels(),
+            schedule = dao.savedPlan()?.let { Schedule.decode(it.value) },
             goalLinks = goalDao.allLinks().map { GoalLinkBackup(it.taskId, it.goalId) },
             settings = settings.export(),
         )
-    }
 
     /** Импорт дополняет: задача с тем же id заменяется, остальные не трогаются. Цели и связи — тоже. */
     suspend fun importAll(backup: TaskBackup) = locked {
+        db.withTransaction {
         for (incoming in backup.tasks) {
             val phone = dao.task(incoming.id)?.toModel()
             memory.snooze(incoming.id, null)
@@ -107,24 +188,29 @@ class TaskRepository(
         for (mark in backup.marks) dao.upsertMark(mark.toEntity())
         if (backup.settings.isNotEmpty()) settings.restore(backup.settings)
         for (g in backup.goals) {
-            goalDao.save(GoalEntity(g.id, g.title, g.deadline, g.createdAt, g.target, g.progress))
+            goalDao.save(GoalEntity(g.id, g.title, g.deadline, g.createdAt, g.target, g.progress, g.daily))
         }
+        backup.meters.forEach { storeMeter(it) }
+        backup.schedule?.let { dao.setPlan(SavedDay(it.encode())) }
         for (l in backup.goalLinks) {
             goalDao.link(GoalLinkEntity(l.taskId, l.goalId))
+        }
         }
         rescheduleTasksLocked()
     }
 
     suspend fun task(id: String): Task? = locked { dao.task(id)?.toModel() }
 
-    suspend fun currentTasks(): List<Task> = locked { dao.allTasks().map { it.toModel() } }
+    suspend fun currentTasks(): List<Task> = locked { dao.allTasks().filterNot { it.archived }.map { it.toModel() } }
 
     /**
      * Сохранить задачу из редактора: название без пробелов по краям, повтор месяца и
      * года — от числа срока, без срока — без времени и повтора. Потом — напоминание и
      * событие календаря по флажку.
      */
-    suspend fun saveTask(task: Task) = locked {
+    suspend fun saveTask(task: Task, goals: List<String>? = null, meters: List<String>? = null) = locked {
+        rotateMeters(LocalDate.now())
+        db.withTransaction {
         val date = task.date
         val old = dao.task(task.id)?.toModel()
         if (old != null && (old.date != date || old.time != task.time || old.reminder != task.reminder)) memory.snooze(task.id, null)
@@ -137,6 +223,8 @@ class TaskRepository(
                 createdAt = task.createdAt.takeIf { it > 0 } ?: now(),
             ),
         )
+        replaceLinks(task.id, goals, meters)
+        }
     }
 
     /** «Сделано» (D-032): повторяющаяся — на следующий срок, прежнее событие календаря — с «✓». */
@@ -147,18 +235,73 @@ class TaskRepository(
         if (!task.permanent) saveTaskLocked(task.copy(done = false, doneAt = null, date = day?.let { LocalDate.ofEpochDay(it) }))
     }
 
-    suspend fun completeTask(id: String): TaskMark? = locked {
-        val task = dao.task(id)?.toModel()?.takeIf { !it.done } ?: return@locked null
-        val now = now()
-        // Каждое «сделано» — отметка (D-033): у постоянной — только она, задача остаётся.
-        val mark = TaskMark(UUID.randomUUID().toString(), id, now)
-        dao.upsertMark(mark.toEntity())
-        val next = TaskRules.complete(task, LocalDate.now(), now)
-        if (!task.permanent && !next.done && task.eventId != null) withCalendar(task.copy(done = true))
-        memory.snooze(id, null)
-        saveTaskLocked(next)
+    fun bootCount() = android.provider.Settings.Global.getInt(context.contentResolver,
+        android.provider.Settings.Global.BOOT_COUNT, -1)
+
+    private fun TimerEntity.parts(tick: Long, bootCount: Int, end: Long): TimeParts {
+        val saved = byDay?.let(TimeParts::decode) ?: TimeParts()
+        return saved.append(end, millis(tick, bootCount) - elapsed)
+    }
+
+    suspend fun correctTimer(id: String, extraSeconds: Long) = locked {
+        val session = dao.activeTimer() ?: return@locked
+        if (session.taskId != id || session.boot == bootCount() || session.start == null) return@locked
+        require(extraSeconds in 0..86400)
+        val parts = session.parts(0, bootCount(), now()).append(now(), extraSeconds * 1000)
+        dao.setTimer(TimerEntity(id, parts.total, null, bootCount(), parts.encode()))
+    }
+
+    suspend fun toggleTimer(id: String): Boolean = locked {
+        val task = dao.task(id) ?: return@locked false
+        if (task.archived || task.done) return@locked false
+        val current = dao.activeTimer()
+        val at = SystemClock.elapsedRealtime()
+        val boot = bootCount()
+        when {
+            current == null -> dao.setTimer(TimerEntity(id,0,at,boot))
+            current.taskId != id -> return@locked false
+            current.start == null || current.boot != boot -> dao.setTimer(current.copy(start = at, boot = boot))
+            else -> {
+                val parts = current.parts(at, boot, now())
+                dao.setTimer(TimerEntity(id, parts.total, null, boot, parts.encode()))
+            }
+        }
+        true
+    }
+
+    suspend fun cancelTimer(id: String) = locked { dao.clearTimer(id) }
+
+    suspend fun completeTask(id: String, archive: Boolean = false): TaskMark? = locked {
+        val task = dao.task(id)?.toModel()?.takeIf { !it.done && !it.archived } ?: return@locked null
+        val instant = now()
+        val today = Instant.ofEpochMilli(instant).atZone(ZoneId.systemDefault()).toLocalDate()
+        rotateMeters(today)
+        val session = dao.activeTimer()?.takeIf { it.taskId == id }
+        val parts = session?.parts(SystemClock.elapsedRealtime(), bootCount(), instant)
+        val seconds = parts?.total?.div(1000)
+        val mark = TaskMark(UUID.randomUUID().toString(),id,instant,seconds,task.plan?.minutes,task.title,today,parts?.takeIf { it.millis.keys.any { date -> date != today } })
+        val next = TaskRules.complete(task,today,instant).copy(archived=archive)
+        if (!task.permanent && !next.done && task.eventId != null) withCalendar(task.copy(done=true))
+        memory.snooze(id,null)
+        db.withTransaction {
+            dao.upsertMark(mark.toEntity())
+            dao.clearTimer(id)
+            saveTaskLocked(next)
+        }
         notifier.cancelTaskReminder(id)
         mark
+    }
+
+    suspend fun undoCompletion(before: Task, mark: TaskMark) = locked {
+        db.withTransaction {
+            if (dao.mark(mark.id) == null) return@withTransaction
+            dao.deleteMark(mark.id)
+            val current = dao.task(before.id)?.toModel() ?: return@withTransaction
+            val later = dao.marksOf(before.id).any { it.at > mark.at }
+            if (!later) saveTaskLocked(current.copy(
+                date = before.date, done = before.done, doneAt = before.doneAt, archived = before.archived,
+            ))
+        }
     }
 
     /** Вернуть сделанную задачу в работу. */
@@ -172,7 +315,7 @@ class TaskRepository(
     /** Пришло время напоминания: задача, если она ещё не сделана. */
     suspend fun onReminder(id: String): Task? = locked {
         if ((memory.planned(id) ?: 0L) <= now()) memory.forget(id)
-        val task = dao.task(id)?.toModel()?.takeIf { !it.done }
+        val task = dao.task(id)?.toModel()?.takeIf { !it.done && !it.archived }
         // Повторяющейся ставится следующий звонок, даже если эту не отметят.
         if (task != null && task.repeat != TaskRepeat.None) scheduleTaskReminder(task)
         task
@@ -180,7 +323,7 @@ class TaskRepository(
 
     /** «Через час»: звонок позже, срок задачи не меняется. */
     suspend fun snoozeHour(id: String) = locked {
-        val task = dao.task(id)?.toModel()?.takeIf { !it.done } ?: return@locked
+        val task = dao.task(id)?.toModel()?.takeIf { !it.done && !it.archived } ?: return@locked
         memory.snooze(id, Snooze.hour(Instant.ofEpochMilli(now())).toEpochMilli())
         scheduleTaskReminder(task)
     }
@@ -190,7 +333,7 @@ class TaskRepository(
      * раньше переносится на завтра, как свайпом; расписание повторяющейся не меняется.
      */
     suspend fun snoozeTomorrow(id: String) = locked {
-        val task = dao.task(id)?.toModel()?.takeIf { !it.done } ?: return@locked
+        val task = dao.task(id)?.toModel()?.takeIf { !it.done && !it.archived } ?: return@locked
         val zone = ZoneId.systemDefault()
         val moment = Instant.ofEpochMilli(now())
         val today = moment.atZone(zone).toLocalDate()
@@ -222,7 +365,7 @@ class TaskRepository(
      * нужно. Напоминание помечается — для этой отметки второго не будет.
      */
     suspend fun onTaskNudge(id: String): Pair<Task, TaskStats>? = locked {
-        val task = dao.task(id)?.toModel() ?: return@locked null
+        val task = dao.task(id)?.toModel()?.takeUnless { it.archived } ?: return@locked null
         val marks = dao.marksOf(id).map { it.at }
         val at = TaskHistory.nudgeAt(task, marks, Instant.ofEpochMilli(now()), ZoneId.systemDefault()) ?: return@locked null
         // Поставлено раньше срока (сдвинули часы) — подождать.
@@ -251,18 +394,28 @@ class TaskRepository(
         if (tasks.isEmpty()) return@locked null
         val marks = dao.allMarks().filter { it.taskId in ids }
         val links = goalDao.allLinks().filter { it.taskId in ids }
+        val meterLinks = goalDao.allMeterLinks().filter { it.taskId in ids }
         for (one in ids) removeTaskLocked(one)
         val restore: suspend () -> Unit = {
             locked {
                 tasks.forEach { saveTaskLocked(it.copy(eventId = null)) }
                 marks.forEach { dao.upsertMark(it) }
                 links.forEach { goalDao.link(it) }
+                meterLinks.forEach { goalDao.connect(it) }
             }
         }
         restore
     }
 
     private suspend fun saveTaskLocked(task: Task) {
+        if (task.archived) {
+            dao.upsertTask(task.toEntity())
+            memory.forget(task.id)
+            scheduler.cancelTaskReminder(task.id)
+            scheduler.cancelTaskNudge(task.id)
+            notifier.cancelTaskReminder(task.id)
+            return
+        }
         val fixed = withCalendar(task)
         dao.upsertTask(fixed.toEntity())
         scheduleTaskReminder(fixed)
@@ -274,6 +427,8 @@ class TaskRepository(
         dao.deleteTask(id)
         dao.deleteMarksOf(id)
         goalDao.unlink(id)
+        goalDao.unlinkMeters(id)
+        dao.clearTimer(id)
         memory.forget(id)
         scheduler.cancelTaskReminder(id)
         scheduler.cancelTaskNudge(id)
@@ -282,6 +437,7 @@ class TaskRepository(
 
     /** Тихое напоминание постоянной задачи (D-033) — по её отметкам. */
     private suspend fun scheduleNudge(task: Task) {
+        if (task.archived) return
         val at = TaskHistory.nudgeAt(task, dao.marksOf(task.id).map { it.at }, Instant.ofEpochMilli(now()), ZoneId.systemDefault())
         if (at != null) scheduler.setTaskNudge(task.id, at.toEpochMilli()) else scheduler.cancelTaskNudge(task.id)
     }
@@ -314,7 +470,7 @@ class TaskRepository(
 
     /** Напоминания всех задач, пропущенные и события, которые не записались раньше. */
     private suspend fun rescheduleTasksLocked() {
-        for (task in dao.allTasks().map { it.toModel() }) {
+        for (task in dao.allTasks().filterNot { it.archived }.map { it.toModel() }) {
             // Время прошло, а звонка не было (телефон был выключен) — напомнить сейчас.
             val planned = memory.planned(task.id)
             if (planned != null && planned <= now() && !task.done) notifier.taskReminder(task)

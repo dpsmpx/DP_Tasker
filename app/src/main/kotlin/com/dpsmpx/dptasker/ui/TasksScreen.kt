@@ -39,6 +39,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.dpsmpx.dptasker.model.onDay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,10 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
     val now = rememberNowMillis(60_000L)
     val byTask = marks.groupBy { it.taskId }.mapValues { (_, list) -> TaskHistory.stats(list.map { it.at }) }
     val last = byTask.mapNotNull { (id, stats) -> stats.last?.let { id to it } }.toMap()
+    var random by rememberSaveable { mutableStateOf(false) }
+    var archive by rememberSaveable { mutableStateOf(false) }
+    var timerTask by remember { mutableStateOf<Task?>(null) }
+    val session by graph.repository.timer.collectAsStateWithLifecycle(null)
     val found = own.filter { TaskTree.matches(it, query) }
 
     Box(Modifier.fillMaxSize()) {
@@ -120,6 +125,13 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
                 }
             }
             if (loaded == null || loadedMarks == null) return@Column
+            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = { random = true }) { Text("Случайная задача") }
+                TextButton(onClick = { archive = true }) { Text("Архив") }
+            }
+            session?.let { active -> own.find { it.id == active.taskId }?.let { task ->
+                TimerStrip(task, active) { timerTask = task }
+            } }
             when (tab) {
                 TasksTab.ALL -> AllTab(found, query, allSort, last, byTask, now, today, snackbar) { editing = it }
                 TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, permanentSort, last, byTask, now, today, snackbar) { editing = it }
@@ -131,6 +143,11 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0) {
             Icon(AppIcons.Add, contentDescription = stringResource(R.string.tasks_new))
         }
     }
+    if (random) RandomPicker(own, marks.filter { it.onDay(today) }.map { it.taskId }.toSet(), { random=false }) {
+        timerTask=it; random=false
+    }
+    if (archive) ArchivePage { archive=false }
+    timerTask?.let { TimerPage(it,snackbar) { timerTask=null } }
     if (creating) TaskEditor(null, today, onDismiss = { creating = false }, permanent = tab == TasksTab.PERMANENT)
     editing?.let { task -> TaskEditor(task, today, onDismiss = { editing = null }) }
 }
@@ -165,17 +182,15 @@ private fun sortName(sort: TaskSort): Int = when (sort) {
 }
 
 /** Отметить «сделано»; у постоянной — «Отмечено · Отменить»: отметка снимается. */
-internal fun markDone(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, snackbar: SnackbarHostState, task: Task) {
+internal fun markDone(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, snackbar: SnackbarHostState, task: Task, archive: Boolean = false) {
     val repository = TaskerApp.graph(context).repository
     val resources = context.resources
     scope.launch {
-        val mark = persist { repository.completeTask(task.id) } ?: return@launch
+        val mark = persist { repository.completeTask(task.id, archive) } ?: return@launch
         snackbar.currentSnackbarData?.dismiss()
         val result = snackbar.showSnackbar(resources.getString(R.string.tasks_marked, task.title), resources.getString(R.string.undo), duration = SnackbarDuration.Short)
         if (result == SnackbarResult.ActionPerformed) persist {
-            repository.deleteMark(mark.id)
-            // Разовой и повторяющейся вернуть прежний срок и состояние.
-            if (!task.permanent) repository.saveTask(task)
+            repository.undoCompletion(task,mark)
         }
     }
 }
@@ -233,7 +248,7 @@ private fun AllTab(
             if (rows.isEmpty()) continue
             if (title != null) item(key = "h$title") { GroupTitle(stringResource(title)) }
             items(rows, key = { it.first.id }) { (task, depth) ->
-                TaskRow(task, depth, open, collapsed.contains(task.id), stats[task.id], now, today, onToggle = { toggle(task.id) }, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { onOpen(task) })
+                TaskRow(task, depth, open, collapsed.contains(task.id), stats[task.id], now, today, snackbar, onToggle = { toggle(task.id) }, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { onOpen(task) })
             }
         }
         if (done.isNotEmpty()) {
@@ -243,7 +258,7 @@ private fun AllTab(
             }
             if (showDone) {
                 items(done, key = { "d" + it.id }) { task ->
-                    TaskRow(task, 0, tasks, collapsed = false, stats[task.id], now, today, onToggle = {}, onDone = {}, onOpen = { onOpen(task) })
+                    TaskRow(task, 0, tasks, collapsed = false, stats[task.id], now, today, snackbar, onToggle = {}, onDone = {}, onOpen = { onOpen(task) })
                 }
             }
         }
@@ -283,6 +298,7 @@ private fun PermanentTab(
                 stats[task.id],
                 now,
                 today,
+                snackbar,
                 onToggle = { collapsed = if (task.id in collapsed) collapsed - task.id else collapsed + task.id },
                 onDone = { markDone(context, scope, snackbar, task) },
                 onOpen = { onOpen(task) },
@@ -368,10 +384,13 @@ internal fun TaskRow(
     stats: TaskStats?,
     now: Long,
     today: LocalDate,
+    snackbar: SnackbarHostState,
     onToggle: () -> Unit,
     onDone: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    var measuring by remember { mutableStateOf(false) }
+    if (measuring) TimerPage(task, snackbar) { measuring = false }
     val context = LocalContext.current
     val resources = LocalResources.current
     val repository = TaskerApp.graph(context).repository
@@ -436,5 +455,6 @@ internal fun TaskRow(
             if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             if (density != 0 && task.note.isNotBlank()) Text(task.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        if (!task.done && TaskerApp.graph(context).settings.state.value.showTimer) IconButton(onClick={ measuring=true }) { Icon(AppIcons.Play,"Таймер") }
     }
 }

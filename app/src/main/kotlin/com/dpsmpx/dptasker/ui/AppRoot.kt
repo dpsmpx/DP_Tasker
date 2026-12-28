@@ -80,12 +80,14 @@ fun AppRoot() {
         }
     }
     val graph = TaskerApp.graph(LocalContext.current)
+    val today = rememberToday()
+    androidx.compose.runtime.LaunchedEffect(today) { graph.repository.updateDay(today) }
     val start = remember { graph.settings.state.value.run { Screen.valueOf(order.first { it !in hidden }) } }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
     var screen by rememberSaveable { mutableStateOf(start) }
     BackHandler(enabled = screen != start) { screen = start }
     Scaffold(
-        topBar = { TopAppBar(title = { Text(screen.title) }) },
+        topBar = { if (screen != Screen.TODAY) TopAppBar(title = { Text(screen.title) }) },
         bottomBar = {
             NavigationBar {
                 for (item in prefs.order.filter { it !in prefs.hidden }.map { Screen.valueOf(it) } + Screen.SETTINGS) {
@@ -100,13 +102,16 @@ fun AppRoot() {
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
+            tabs.SaveableStateProvider(screen.name) {
             when (screen) {
                 Screen.TODAY -> TodayScreen(snackbar)
                 Screen.TASKS -> TasksScreen(snackbar)
                 Screen.STATS -> StatsScreen()
-                Screen.GOALS -> GoalsScreen()
+                Screen.GOALS -> GoalsScreen(snackbar)
                 Screen.SETTINGS -> SettingsScreen()
+            }
             }
         }
     }
@@ -117,7 +122,12 @@ private fun StatsScreen() {
     val repository = TaskerApp.graph(LocalContext.current).repository
     val tasks by repository.tasks.collectAsStateWithLifecycle(emptyList())
     val marks by repository.marks.collectAsStateWithLifecycle(emptyList())
-    StatsTab(tasks, Progress.of(marks, rememberToday(), ZoneId.systemDefault()))
+    var mode by rememberSaveable { mutableStateOf(0) }
+    Column {
+        Modes(listOf("Обзор", "Время", "Журнал"), mode) { mode = it }
+        if (mode == 0) StatsTab(tasks, Progress.of(marks, rememberToday(), ZoneId.systemDefault()))
+        else HistoryScreen(tasks, marks, mode == 1)
+    }
 }
 
 @Composable
@@ -189,11 +199,33 @@ private fun SettingsScreen() {
         return
     }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
+    val sections = listOf("Оформление", "Главный экран", "Планирование", "Напоминания",
+        "Задачи и календарь", "Данные и копии", "Справка", "О программе")
+    var section by rememberSaveable { mutableStateOf(-1) }
+    if (section < 0) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+            SurfaceCard {
+                sections.forEachIndexed { index, label -> OptionRow(label) {
+                    if (index == 7) about = true else section = index
+                } }
+            }
+        }
+        return
+    }
+    BackHandler { section = -1 }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        TextButton(onClick = { section = -1 }) { Text("‹  " + sections[section]) }
+        if (section == 2) DayDefaults()
+        if (section == 6) Text("Кружок отмечает задачу, название открывает редактор, кнопка справа — таймер. Для расписания задайте длительность в разделе «Планирование» задачи и откройте «Сегодня» → «План». В «Связях» можно выбрать несколько целей и показателей. Архив сохраняет историю.", Modifier.padding(16.dp))
+        if (section == 3) {
         ReminderHealth(problemsOnly = false)
         TestReminderButton()
+        }
+        if (section == 0) {
         Choice("Тема", listOf("Системная", "Светлая", "Тёмная"), prefs.theme) { i -> graph.settings.update { it.copy(theme = i) } }
         Choice("Цвет", listOf("Как в системе", "Зелёный", "Синий", "Фиолетовый", "Оранжевый"), prefs.accent) { i -> graph.settings.update { it.copy(accent = i) } }
+        }
+        if (section == 1) {
         Text("Порядок разделов (первый открывается при запуске)", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         prefs.order.forEachIndexed { index, name ->
             fun move(to: Int) = graph.settings.update { p -> p.copy(order = p.order.toMutableList().apply { add(to, removeAt(index)) }) }
@@ -207,18 +239,25 @@ private fun SettingsScreen() {
             }
         }
         Choice("Плотность списка", listOf("Компактная", "Обычная", "Просторная"), prefs.density) { i -> graph.settings.update { it.copy(density = i) } }
+        }
+        if (section == 3) {
         val hours = listOf(0, 7, 8, 9, 10)
         Choice("Утренняя сводка", listOf("Выкл", "7:00", "8:00", "9:00", "10:00"), hours.indexOf(prefs.digestHour)) { i ->
             graph.settings.update { it.copy(digestHour = hours[i]) }
             persistLater { graph.repository.scheduleMorningDigest() }
         }
+        }
+        if (section == 1) {
         SwitchRow("Прогресс дня", prefs.showHeader) { on -> graph.settings.update { it.copy(showHeader = on) } }
         SwitchRow("Цели на «Сегодня»", prefs.showGoals) { on -> graph.settings.update { it.copy(showGoals = on) } }
         SwitchRow("Постоянные на «Сегодня»", prefs.showRoutine) { on -> graph.settings.update { it.copy(showRoutine = on) } }
         SwitchRow("Впереди 7 дней", prefs.showSoon) { on -> graph.settings.update { it.copy(showSoon = on) } }
         SwitchRow("Воскресный обзор", prefs.showReview) { on -> graph.settings.update { it.copy(showReview = on) } }
+        SwitchRow("Таймер в списках", prefs.showTimer) { on -> graph.settings.update { it.copy(showTimer = on) } }
         SwitchRow("Быстрый ввод", prefs.showQuick) { on -> graph.settings.update { it.copy(showQuick = on) } }
         SwitchRow("Свайпы", prefs.swipe, "Вправо — сделано, влево — на завтра") { on -> graph.settings.update { it.copy(swipe = on) } }
+        }
+        if (section == 4) {
         SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->
             graph.settings.update { it.copy(advanced = on) }
         }
@@ -226,6 +265,8 @@ private fun SettingsScreen() {
             graph.settings.update { it.copy(taskCalendar = null) }
             calendarSetup {}
         }
+        }
+        if (section == 5) {
         Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
         Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
         ListItem(
@@ -248,7 +289,11 @@ private fun SettingsScreen() {
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             modifier = Modifier.clickable { folder.launch(null) },
         )
-        TextButton(onClick = { about = true }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("О программе") }
+        if (backup.folder != null) TextButton(onClick = {
+            persistLater { report(graph.autoBackup.run() == true) }
+        }) { Text("Создать копию сейчас") }
+        PydroidImport()
+        }
     }
 }
 

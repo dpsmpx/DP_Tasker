@@ -119,13 +119,13 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
     OutlinedTextField(
         value = text,
         onValueChange = { text = it },
-        placeholder = { Text("Быстро: позвонить завтра в 18:00") },
+        placeholder = { Text("Быстрый ввод") },
         singleLine = true,
         supportingText = hint,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { add() }),
         trailingIcon = { IconButton(onClick = { add() }) { Icon(AppIcons.Add, contentDescription = "Добавить") } },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
     )
 }
 

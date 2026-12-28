@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Instances
+import com.dpsmpx.dptasker.model.Window
+import java.time.Instant
+import java.time.LocalDate
 import com.dpsmpx.dptasker.model.Task
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -41,6 +45,36 @@ object TaskCalendar {
 
     fun isOwn(context: Context, packageName: String?, description: String?): Boolean =
         packageName == context.packageName || description?.trimEnd()?.endsWith(MARKER) == true
+
+    /** One explicit request. Only the time range is kept, never titles or descriptions. */
+    fun busyToday(context: Context, date: LocalDate, own: Set<Long>): List<Window> {
+        check(context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED)
+        val zone = ZoneId.systemDefault()
+        val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val until = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val uri = Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uri, from)
+        ContentUris.appendId(uri, until)
+        val fields = arrayOf(Instances.BEGIN, Instances.END, Instances.EVENT_ID, Instances.ALL_DAY,
+            Instances.AVAILABILITY, Instances.STATUS, Instances.VISIBLE, Instances.SELF_ATTENDEE_STATUS)
+        val result = mutableListOf<Window>()
+        fun minute(at: Long): Int = Instant.ofEpochMilli(at).atZone(zone).toLocalTime().toSecondOfDay() / 60
+        checkNotNull(context.contentResolver.query(uri.build(), fields, null, null, null)).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getLong(2) in own || cursor.getInt(3) != 0 ||
+                    cursor.getInt(4) == Events.AVAILABILITY_FREE || cursor.getInt(5) == Events.STATUS_CANCELED ||
+                    cursor.getInt(6) == 0 || cursor.getInt(7) == android.provider.CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
+                ) continue
+                val start = cursor.getLong(0).coerceAtLeast(from)
+                val end = cursor.getLong(1).coerceAtMost(until)
+                if (start >= end) continue
+                val a = minute(start)
+                val b = if (end == until) 1440 else minute(end - 1) + 1
+                if (a < b) result.add(Window(a,b))
+            }
+        }
+        return result.distinct().sortedBy { it.start }
+    }
 
     /** Календари, в которые можно писать. */
     fun writable(context: Context): List<PhoneCalendarInfo> {

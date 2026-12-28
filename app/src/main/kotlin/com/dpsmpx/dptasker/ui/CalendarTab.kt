@@ -102,7 +102,7 @@ internal fun CalendarTab(tasks: List<Task>, now: Long, today: LocalDate, snackba
         item { GroupTitle(TimeText.date(context, selected)) }
         item { QuickAddBar(defaultDate = selected) }
         items(open.filter { it.occursOn(selected) }.sortedBy { it.time }, key = { it.id }) { task ->
-            TaskRow(task, 0, open, false, null, now, today, onToggle = {}, onDone = {
+            TaskRow(task, 0, open, false, null, now, today, snackbar, onToggle = {}, onDone = {
                 if (task.repeat != TaskRepeat.None && selected > today && selected != task.date) {
                     scope.launch { snackbar.showSnackbar("Это будущий повтор: отметьте ближайший") }
                 } else {

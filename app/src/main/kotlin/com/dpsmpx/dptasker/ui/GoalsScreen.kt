@@ -1,6 +1,6 @@
 package com.dpsmpx.dptasker.ui
 
-import com.dpsmpx.dptasker.model.weeklyPace
+import com.dpsmpx.dptasker.model.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
@@ -49,16 +49,49 @@ import java.time.LocalTime
 import java.util.UUID
 
 @Composable
-fun GoalsScreen() {
+fun GoalsScreen(snackbar: androidx.compose.material3.SnackbarHostState) {
     val graph = TaskerApp.graph(LocalContext.current)
     val dao = graph.goals
     val goals by remember { dao.goals() }.collectAsStateWithLifecycle(emptyList())
     val links by remember { dao.links() }.collectAsStateWithLifecycle(emptyList())
-    val tasks by graph.repository.tasks.collectAsStateWithLifecycle(emptyList())
+    val tasks by graph.repository.allTasks.collectAsStateWithLifecycle(emptyList())
     val marks by graph.repository.marks.collectAsStateWithLifecycle(emptyList())
     var expanded by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize()) {
+    val today = rememberToday()
+    val meters by remember { dao.meters() }.collectAsStateWithLifecycle(emptyList())
+    val meterLinks by remember { dao.meterLinks() }.collectAsStateWithLifecycle(emptyList())
+    val models = meters.map { m -> m.model(meterLinks.filter { it.meterId == m.id }.map { it.taskId }) }
+    var mode by rememberSaveable { mutableStateOf(0) }
+    var meterId by rememberSaveable { mutableStateOf<String?>(null) }
+    val newId = rememberSaveable { mutableStateOf("") }
+    var choose by rememberSaveable { mutableStateOf(false) }
+    fun newMeter() {
+        newId.value = UUID.randomUUID().toString()
+        meterId = newId.value
+    }
+    if (choose) AlertDialog(
+        onDismissRequest = { choose = false },
+        title = { Text("Добавить") },
+        text = {
+            Column {
+                OptionRow("Цель", "На день, по шагам или счётчик") { choose=false; creating=true }
+                OptionRow("Показатель", "Значение и пороги") { choose=false; newMeter() }
+            }
+        },
+        confirmButton = { TextButton(onClick = { choose=false }) { Text("Закрыть") } },
+    )
+    Column(Modifier.fillMaxSize()) {
+        Modes(listOf("Обзор","Все цели","Показатели"),mode) { mode=it }
+        Box(Modifier.weight(1f)) {
+        if (mode == 0) Overview(goals,models,tasks,marks,{ expanded=it;mode=1 },{ meterId=it.id },{ mode=it },{ creating=true })
+        else if (mode == 2) LazyColumn(contentPadding = PaddingValues(start=12.dp,end=12.dp,top=12.dp,bottom=96.dp)) {
+            if (models.isEmpty()) item { Text("Добавьте показатель кнопкой «+».") }
+            items(models, key={it.id}) { m ->
+                val c = dailyCount(m.taskIds,tasks,marks,today)
+                OptionRow(m.title, "${m.score(c)} / ${m.max}    ·    Задачи ${c.done} из ${c.total}",AppIcons.Sort) { meterId = m.id }
+            }
+        } else
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
@@ -68,28 +101,46 @@ fun GoalsScreen() {
             items(goals, key = { it.id }) { goal ->
                 val ids = links.filter { it.goalId == goal.id }.map { it.taskId }.toSet()
                 val own = tasks.filter { it.id in ids }
-                GoalCard(goal, own, tasks.filter { !it.done && it.id !in ids }, marks.count { it.taskId in ids }, expanded == goal.id) {
+                GoalCard(goal, own, tasks.filter { !it.archived && !it.done && it.id !in ids }, marks, expanded == goal.id, snackbar) {
                     expanded = if (expanded == goal.id) "" else goal.id
                 }
             }
         }
-        FloatingActionButton(onClick = { creating = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-            Icon(AppIcons.Add, contentDescription = "Новая цель")
+        FloatingActionButton(onClick = {
+            when (mode) {
+                0 -> choose = true
+                1 -> creating = true
+                else -> newMeter()
+            }
+        }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            Icon(AppIcons.Add, contentDescription = listOf("Добавить", "Новая цель", "Новый показатель")[mode])
         }
+    }
+    }
+    meterId?.let { id ->
+        val fresh = newId.value == id
+        val meter = if (fresh) Meter(id,"",5,0,10,30,90,today.toEpochDay(),emptyList()) else models.find { it.id==id }
+        if (meter != null) MeterPage(meter,tasks,marks,fresh) { meterId=null; newId.value="" }
     }
     if (creating) GoalDialog(null) { creating = false }
 }
 
 @Composable
-private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, markCount: Int, open: Boolean, onToggle: () -> Unit) {
+private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, marks: List<TaskMark>, open: Boolean, snackbar: androidx.compose.material3.SnackbarHostState, onToggle: () -> Unit) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val graph = TaskerApp.graph(LocalContext.current)
     var step by rememberSaveable { mutableStateOf("") }
     var linking by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
     // Доля считается по разовым шагам; повторяющиеся и постоянные видны в отметках.
+    val today = rememberToday()
+    val ids = own.map { it.id }.toSet()
+    val markCount = marks.count { it.taskId in ids }
     val steps = own.filter { !it.permanent && it.repeat == TaskRepeat.None }
-    val done = steps.count { it.done }
+    val progress = if (goal.daily) dailyCount(ids,own,marks,today) else DayCount(steps.count { it.done },steps.size)
+    val done = progress.done
     Card(Modifier.fillMaxWidth().clickable(onClick = onToggle)) {
         Column(Modifier.padding(12.dp)) {
             Text(goal.title, style = MaterialTheme.typography.titleMedium)
@@ -97,8 +148,8 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                 progress = {
                     when {
                         goal.target > 0 -> (goal.progress.toFloat() / goal.target).coerceAtMost(1f)
-                        steps.isEmpty() -> 0f
-                        else -> done.toFloat() / steps.size
+                        progress.total == 0 -> 0f
+                        else -> done.toFloat() / progress.total
                     }
                 },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -108,7 +159,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                 left == null -> ""
                 left < 0 -> " · срок прошёл"
                 else -> " · осталось дней: $left" +
-                    (weeklyPace(if (goal.target > 0) goal.target - goal.progress else steps.size - done, left)?.let { " · темп: $it в неделю" } ?: "")
+                    (weeklyPace(if (goal.target > 0) goal.target - goal.progress else progress.total - done, left)?.let { " · темп: $it в неделю" } ?: "")
             }
             if (goal.target > 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -117,15 +168,17 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                     FilledTonalButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress + 1)) } }) { Text("+1") }
                 }
             }
-            Text("Шаги: $done из ${steps.size} · отметок: $markCount$due", style = MaterialTheme.typography.bodySmall)
+            Text(if (goal.daily) "На день · $done из ${progress.total}" else "Шаги · $done из ${steps.size} · отметок $markCount$due", style = MaterialTheme.typography.bodySmall)
             if (open) {
-                for (task in own) {
+                for (task in own.filterNot { it.archived }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = task.done, onCheckedChange = {
-                            persistLater { if (task.done) graph.repository.reopenTask(task.id) else graph.repository.completeTask(task.id) }
+                        val met = goal.daily && marks.any { it.taskId == task.id && it.onDay(today) }
+                        Checkbox(checked = met || task.done, enabled = !goal.daily || (!met && !task.done && (task.date == null || task.date!! <= today)), onCheckedChange = {
+                            if (task.done) persistLater { graph.repository.reopenTask(task.id) }
+                            else markDone(context,scope,snackbar,task)
                         })
                         Text(task.title, Modifier.weight(1f))
-                        IconButton(onClick = { persistLater { graph.goals.unlink(task.id) } }) {
+                        IconButton(onClick = { persistLater { graph.goals.unlinkPair(task.id,goal.id) } }) {
                             Icon(AppIcons.Close, contentDescription = "Отвязать")
                         }
                     }
@@ -192,6 +245,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
 private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
     val graph = TaskerApp.graph(LocalContext.current)
     var text by rememberSaveable { mutableStateOf(goal?.title.orEmpty()) }
+    var daily by rememberSaveable { mutableStateOf(goal?.daily ?: false) }
     var target by rememberSaveable { mutableStateOf(goal?.target?.takeIf { it > 0 }?.toString().orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -199,7 +253,8 @@ private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
         text = {
             Column {
                 OutlinedTextField(value = text, onValueChange = { text = it }, placeholder = { Text("Выучить язык через 90 дней") })
-                OutlinedTextField(
+                SwitchRow("На день",daily) { daily=it }
+                if (!daily) OutlinedTextField(
                     value = target,
                     onValueChange = { value -> target = value.filter { it.isDigit() }.take(6) },
                     label = { Text("Сколько раз или штук") },
@@ -217,8 +272,9 @@ private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
                         quick.title,
                         quick.date?.toEpochDay() ?: goal?.deadline,
                         goal?.createdAt ?: System.currentTimeMillis(),
-                        target.toIntOrNull() ?: 0,
+                        if (daily) 0 else target.toIntOrNull() ?: 0,
                         goal?.progress ?: 0,
+                        daily,
                     )
                     persistLater { graph.goals.save(saved) }
                     onDismiss()

@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 
 object AppIcons {
 
+    val Play = icon("Play", "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M10 8l6 4-6 4z")
     val Add = icon("Add", "M12 5v14 M5 12h14")
     val Clock = icon("Clock", "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 7v5l3.5 2")
     val Close = icon("Close", "M6 6l12 12 M18 6L6 18")

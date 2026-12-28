@@ -61,7 +61,7 @@ fun GoalsStrip(tasks: List<Task>) {
     val dao = TaskerApp.graph(LocalContext.current).goals
     val goals by remember { dao.goals() }.collectAsStateWithLifecycle(emptyList())
     val links by remember { dao.links() }.collectAsStateWithLifecycle(emptyList())
-    val active = goals.map { goal ->
+    val active = goals.filterNot { it.daily }.map { goal ->
         val ids = links.filter { it.goalId == goal.id }.map { it.taskId }.toSet()
         val steps = tasks.filter { it.id in ids && !it.permanent && it.repeat == TaskRepeat.None }
         val fraction = when {

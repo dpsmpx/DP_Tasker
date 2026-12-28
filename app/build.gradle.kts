@@ -16,6 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "com.dpsmpx.dptasker"
+        manifestPlaceholders["taskerLabel"] = "@string/app_name"
         minSdk = 31
         targetSdk = 37
         versionCode = runNumber ?: 1
@@ -43,6 +44,14 @@ android {
     }
 
     buildTypes {
+        // Optional isolated install alongside the user's existing DP_Tasker.
+        if (providers.gradleProperty("preview").isPresent) {
+            getByName("debug") {
+                manifestPlaceholders["taskerLabel"] = "DP Tasker Preview"
+                applicationIdSuffix = ".preview"
+                versionNameSuffix = "-preview"
+            }
+        }
         getByName("release") {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }

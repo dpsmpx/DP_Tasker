@@ -1,0 +1,265 @@
+package com.dpsmpx.dptasker.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dpsmpx.dptasker.*
+import com.dpsmpx.dptasker.data.GoalEntity
+import com.dpsmpx.dptasker.model.*
+import java.time.*
+
+@Composable
+internal fun Overview(
+    goals: List<GoalEntity>,
+    metrics: List<Meter>,
+    tasks: List<Task>,
+    marks: List<TaskMark>,
+    openGoal: (String) -> Unit,
+    openMeter: (Meter) -> Unit,
+    mode: (Int) -> Unit,
+    create: () -> Unit,
+) {
+    val today = rememberToday()
+    val dao = TaskerApp.graph(LocalContext.current).goals
+    val links by remember(dao) { dao.links() }.collectAsStateWithLifecycle(emptyList())
+    val ordered = goals.sortedByDescending { it.daily }
+    @Composable
+    fun goalRow(goal: GoalEntity) {
+        val ids = links.filter { it.goalId == goal.id }.map { it.taskId }
+        val steps = tasks.filter { it.id in ids && !it.permanent && it.repeat == TaskRepeat.None }
+        val c =
+            when {
+                goal.daily -> dailyCount(ids, tasks, marks, today)
+                goal.target > 0 -> DayCount(goal.progress, goal.target)
+                else -> DayCount(steps.count { it.done }, steps.size)
+            }
+        val type =
+            when {
+                goal.daily -> "На день"
+                goal.target > 0 -> "Счётчик"
+                else -> "По шагам"
+            }
+        Row(
+            Modifier.fillMaxWidth().clickable { openGoal(goal.id) }.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    type,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    goal.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    progress = { (c.done.toFloat() / c.total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.size(60.dp),
+                    strokeWidth = 4.dp,
+                )
+                Text("${c.done}/${c.total}", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 90.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ordered.firstOrNull()?.let { first -> item { SurfaceCard { goalRow(first) } } }
+        if (goals.isEmpty())
+            item { OptionRow("Создать первую цель", icon = AppIcons.Add) { create() } }
+        item { OptionRow("Показатели", icon = AppIcons.Sort) { mode(2) } }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (m in metrics.take(2)) {
+                    val count = dailyCount(m.taskIds, tasks, marks, today)
+                    val value = m.score(count)
+                    Card(onClick = { openMeter(m) }, modifier = Modifier.weight(1f)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(m.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("$value / ${m.max}", style = MaterialTheme.typography.titleLarge)
+                            LinearProgressIndicator(
+                                progress = {
+                                    (value.toFloat() - m.min) /
+                                        (m.max.toFloat() - m.min).coerceAtLeast(1f)
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            )
+                            Text(
+                                "Задачи · ${count.done} из ${count.total}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (ordered.size > 1) {
+            item { OptionRow("Другие цели") { mode(1) } }
+            items(ordered.drop(1).take(2)) { g -> SurfaceCard { goalRow(g) } }
+        }
+    }
+}
+
+@Composable
+internal fun MeterPage(
+    original: Meter,
+    tasks: List<Task>,
+    marks: List<TaskMark>,
+    creating: Boolean,
+    close: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val graph = TaskerApp.graph(context)
+    val today = rememberToday()
+    var edit by rememberSaveable { mutableStateOf(creating) }
+    var choose by rememberSaveable { mutableStateOf(false) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf(original.title) }
+    var values by
+        rememberSaveable(original.day) {
+            mutableStateOf(
+                listOf(original.min, original.max, original.base, original.low, original.high).map {
+                    it.toString()
+                }
+            )
+        }
+    var ids by rememberSaveable { mutableStateOf(original.taskIds) }
+    var error by rememberSaveable { mutableStateOf(false) }
+    val count = dailyCount(ids, tasks, marks, today)
+    val score = original.score(count)
+    FormPage(
+        "Показатель",
+        close,
+        {
+            val nums = values.mapNotNull { it.toIntOrNull() }
+            val m =
+                runCatching {
+                        require(title.isNotBlank() && nums.size == 5)
+                        Meter(
+                            original.id,
+                            title.trim(),
+                            nums[2],
+                            nums[0],
+                            nums[1],
+                            nums[3],
+                            nums[4],
+                            today.toEpochDay(),
+                            ids,
+                        )
+                    }
+                    .getOrNull()
+            if (m == null) error = true
+            else {
+                persistLater { graph.repository.saveMeter(m) }
+                close()
+            }
+        },
+        snackbar,
+    ) {
+        if (edit) {
+            OutlinedTextField(
+                title,
+                { title = it.take(100) },
+                label = { Text("Название") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            @Composable
+            fun number(i: Int, name: String, mod: Modifier) {
+                OutlinedTextField(
+                    values[i],
+                    { input -> values = values.toMutableList().apply { set(i, input.take(10)) } },
+                    modifier = mod,
+                    label = { Text(name) },
+                    singleLine = true,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                number(0, "Минимум", Modifier.weight(1f))
+                number(1, "Максимум", Modifier.weight(1f))
+            }
+            number(2, "База на сегодня", Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                number(3, "−1 ниже %", Modifier.weight(1f))
+                number(4, "+1 от %", Modifier.weight(1f))
+            }
+            if (error)
+                Text(
+                    "Проверьте название, диапазон, базу и пороги от 0 до 100.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+        } else {
+            SurfaceCard {
+                Text(original.title, style = MaterialTheme.typography.titleLarge)
+                Text("$score / ${original.max}", style = MaterialTheme.typography.headlineMedium)
+                Text("База дня · ${original.base}")
+                Text("Выполнено · ${count.done} из ${count.total}")
+                Text(
+                    "Ниже ${original.low}% → −1   ·   От ${original.high}% → +1",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            OptionRow("Изменить значение и пороги") { edit = true }
+            for (t in tasks.filter { it.id in ids && !it.archived }) {
+                val checked = marks.any { it.taskId == t.id && it.onDay(today) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked,
+                        onCheckedChange = { markDone(context, scope, snackbar, t) },
+                        enabled = !checked && !t.done && (t.date == null || t.date!! <= today),
+                    )
+                    Text(t.title)
+                }
+            }
+        }
+        OptionRow("Связать задачи", "Выбрано · ${ids.size}", AppIcons.Add) { choose = true }
+        if (!creating && edit)
+            TextButton(onClick = { confirm = true }) {
+                Text("Удалить показатель", color = MaterialTheme.colorScheme.error)
+            }
+    }
+    if (choose)
+        FormPage("Связать задачи", { choose = false }, { choose = false }) {
+            tasks
+                .filter { !it.archived }
+                .forEach { t ->
+                    SwitchRow(t.title, t.id in ids) { ids = if (it) ids + t.id else ids - t.id }
+                }
+        }
+    if (confirm)
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Удалить показатель?") },
+            text = { Text("Задачи и отметки сохранятся.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        persistLater { graph.repository.removeMeter(original.id) }
+                        close()
+                    }
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+        )
+}

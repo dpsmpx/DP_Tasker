@@ -46,7 +46,7 @@ class AutoBackup(private val context: Context, private val repository: TaskRepos
         val folder = mutable.value.folder?.toUri() ?: return@withLock null
         if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return@withLock null
         val backup = repository.exportAll()
-        if (backup.tasks.isEmpty() && backup.goals.isEmpty()) return@withLock null
+        if (backup.tasks.isEmpty() && backup.goals.isEmpty() && backup.meters.isEmpty() && backup.marks.isEmpty()) return@withLock null
         val ok = runCatching { write(folder, TaskBackupFormat.encode(backup, Instant.now())) }.isSuccess
         // Пока писали, папку могли сменить или выключить копии.
         if (mutable.value.folder == folder.toString()) {
@@ -69,13 +69,15 @@ class AutoBackup(private val context: Context, private val repository: TaskRepos
             buildMap { while (cursor.moveToNext()) put(cursor.getString(1), cursor.getString(0)) }
         }
 
-        val name = AutoBackupFiles.name(LocalDate.now())
+        val prefix = if (context.packageName.endsWith(".preview")) "preview-" else ""
+        val name = prefix + AutoBackupFiles.name(LocalDate.now())
         val target = files[name]?.let(::document)
             ?: requireNotNull(DocumentsContract.createDocument(resolver, document(rootId), TaskBackupFormat.MIME, name))
         requireNotNull(resolver.openOutputStream(target, "wt")).use { it.write(text.toByteArray()) }
 
-        for (old in AutoBackupFiles.stale(files.keys + name)) {
-            val id = files[old] ?: continue
+        val names = (files.keys + name).filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        for (old in AutoBackupFiles.stale(names)) {
+            val id = files[prefix + old] ?: continue
             runCatching { DocumentsContract.deleteDocument(resolver, document(id)) }
         }
     }

@@ -1,0 +1,82 @@
+{
+  "app": "DP_Tasker",
+  "tasks": [
+    {
+      "id": "demo-warm",
+      "title": "Разминка",
+      "permanent": true,
+      "plan": "{\"minutes\": 5, \"required\": true, \"windows\": [], \"after\": null, \"fixed\": null, \"pause\": 0}"
+    },
+    {
+      "id": "demo-training",
+      "title": "Тренировка",
+      "permanent": true,
+      "plan": "{\"minutes\": 30, \"required\": false, \"windows\": [[420, 660], [1020, 1320]], \"after\": \"demo-warm\", \"fixed\": null, \"pause\": 0}"
+    },
+    {
+      "id": "demo-walk",
+      "title": "Прогулка",
+      "permanent": true,
+      "plan": "{\"minutes\": 20, \"required\": false, \"windows\": [], \"after\": null, \"fixed\": null, \"pause\": 0}"
+    },
+    {
+      "id": "demo-read",
+      "title": "Прочитать главу",
+      "permanent": true,
+      "plan": "{\"minutes\": 15, \"required\": false, \"windows\": [], \"after\": null, \"fixed\": null, \"pause\": 0}"
+    },
+    {
+      "id": "demo-notes",
+      "title": "Записать новые слова",
+      "permanent": true,
+      "plan": "{\"minutes\": 10, \"required\": false, \"windows\": [], \"after\": \"demo-read\", \"fixed\": null, \"pause\": 0}"
+    }
+  ],
+  "goals": [
+    {
+      "id": "demo-move",
+      "title": "Больше двигаться",
+      "daily": true
+    },
+    {
+      "id": "demo-learn",
+      "title": "Английский",
+      "daily": true
+    }
+  ],
+  "goalLinks": [
+    {
+      "taskId": "demo-training",
+      "goalId": "demo-move"
+    },
+    {
+      "taskId": "demo-walk",
+      "goalId": "demo-move"
+    },
+    {
+      "taskId": "demo-read",
+      "goalId": "demo-learn"
+    },
+    {
+      "taskId": "demo-notes",
+      "goalId": "demo-learn"
+    }
+  ],
+  "meters": [
+    {
+      "id": "demo-active",
+      "title": "Активность",
+      "base": 6,
+      "min": 0,
+      "max": 10,
+      "low": 30,
+      "high": 90,
+      "day": 20454,
+      "tasks": [
+        "demo-training",
+        "demo-walk"
+      ]
+    }
+  ],
+  "taskMarks": []
+}
