@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersion = "0.10"
+val appVersion = "0.11"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
 
 android {
@@ -44,16 +44,19 @@ android {
     }
 
     buildTypes {
-        // Optional isolated install alongside the user's existing DP_Tasker.
-        if (providers.gradleProperty("preview").isPresent) {
-            getByName("debug") {
+        getByName("release") {
+            // No fallback to a debug certificate for any build distributed to a phone.
+            signingConfig = signingConfigs.findByName("release")
+            if (providers.gradleProperty("preview").isPresent) {
                 manifestPlaceholders["taskerLabel"] = "DP Tasker Preview"
                 applicationIdSuffix = ".preview"
                 versionNameSuffix = "-preview"
             }
         }
-        getByName("release") {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["taskerLabel"] = "DP Tasker Debug"
         }
     }
 

@@ -62,7 +62,9 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
           unset KEYSTORE_BASE64
-          bash gradlew --console=plain --no-configuration-cache :app:assembleRelease
+          args=()
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(-Ppreview); fi
+          bash gradlew --console=plain --no-configuration-cache "${args[@]}" :app:assembleRelease
 
       - name: Проверка и публикация в GitHub Releases
         if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')
