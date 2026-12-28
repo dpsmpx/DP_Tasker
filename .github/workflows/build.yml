@@ -63,8 +63,11 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
           unset KEYSTORE_BASE64
           args=()
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(-Ppreview); fi
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(-Pprerelease); fi
           bash gradlew --console=plain --no-configuration-cache "${args[@]}" :app:assembleRelease
+
+      - name: Миграция баз версий 1 и 2
+        run: python3 tools/check-migrations.py release
 
       - name: Проверка и публикация в GitHub Releases
         if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')
@@ -76,12 +79,11 @@ jobs:
           PACKAGE=com.dpsmpx.dptasker
           flags=(--latest --generate-notes)
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            VERSION="$VERSION-preview"
-            PACKAGE="$PACKAGE.preview"
+            VERSION="$VERSION-beta"
             flags=(--prerelease --latest=false --notes-file PRERELEASE.md)
           fi
           APK="DP_Tasker-$VERSION.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK"
-          bash tools/verify-release.sh "$APK" "$PACKAGE" "$VERSION"
+          bash tools/verify-release.sh "$APK" "$PACKAGE" "$VERSION" "$GITHUB_RUN_NUMBER"
           gh release create "v$VERSION" "$APK" --target "$(git rev-parse HEAD)" \
             --title "DP Tasker $VERSION" "${flags[@]}"

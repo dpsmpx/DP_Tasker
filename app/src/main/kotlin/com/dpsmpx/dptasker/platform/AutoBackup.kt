@@ -69,7 +69,7 @@ class AutoBackup(private val context: Context, private val repository: TaskRepos
             buildMap { while (cursor.moveToNext()) put(cursor.getString(1), cursor.getString(0)) }
         }
 
-        val prefix = if (context.packageName.endsWith(".preview")) "preview-" else ""
+        val prefix = if (context.packageName.endsWith(".debug")) "debug-" else ""
         val name = prefix + AutoBackupFiles.name(LocalDate.now())
         val target = files[name]?.let(::document)
             ?: requireNotNull(DocumentsContract.createDocument(resolver, document(rootId), TaskBackupFormat.MIME, name))

@@ -16,4 +16,6 @@ package=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$info")
 version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<<"$info")
 [[ -z "${2:-}" || "$package" == "$2" ]] || { echo "Неожиданный пакет $package" >&2; exit 1; }
 [[ -z "${3:-}" || "$version" == "$3" ]] || { echo "Неожиданная версия $version" >&2; exit 1; }
+code=$(sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p" <<<"$info")
+[[ -z "${4:-}" || "$code" == "$4" ]] || { echo "Неожиданный код версии $code" >&2; exit 1; }
 echo "Подпись проверена · $package · $version · $actual"

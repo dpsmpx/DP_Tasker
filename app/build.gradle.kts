@@ -47,10 +47,8 @@ android {
         getByName("release") {
             // No fallback to a debug certificate for any build distributed to a phone.
             signingConfig = signingConfigs.findByName("release")
-            if (providers.gradleProperty("preview").isPresent) {
-                manifestPlaceholders["taskerLabel"] = "DP Tasker Preview"
-                applicationIdSuffix = ".preview"
-                versionNameSuffix = "-preview"
+            if (providers.gradleProperty("prerelease").isPresent) {
+                versionNameSuffix = "-beta"
             }
         }
         getByName("debug") {

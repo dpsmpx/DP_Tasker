@@ -1,11 +1,14 @@
-"""Run after :app:kspDebugKotlin. Compare SQLite upgrades to fresh Room DDL."""
+"""Run after :app:kspDebugKotlin or pass release after :app:assembleRelease. Compare SQLite upgrades to fresh Room DDL."""
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 app = Path(__file__).resolve().parents[1] / "app"
 database = next((app / 'src/main/kotlin').rglob('Database.kt')).read_text()
-generated = next((app / 'build/generated/ksp/debug').rglob('TaskDatabase_Impl.kt')).read_text()
+variant = sys.argv[1] if len(sys.argv) > 1 else 'debug'
+assert variant in ('debug', 'release')
+generated = next((app / 'build/generated/ksp' / variant).rglob('TaskDatabase_Impl.kt')).read_text()
 fresh = sqlite3.connect(':memory:')
 for sql in re.findall(r'connection.execSQL\("(CREATE [^"]+)"\)', generated):
     fresh.execute(sql)
@@ -54,6 +57,7 @@ for version in (1, 2):
                 db.execute(sql)
     assert schema(db) == schema(fresh)
     db.execute("INSERT INTO goal_link VALUES ('a','g2')")
+    assert db.execute("SELECT date,minute,urgency FROM task").fetchone() == ('2026-01-01',720,'HIGH')
     assert db.execute("SELECT title,archived,plan FROM task").fetchone() == ('Отчёт', 0, None)
     assert db.execute("SELECT id,at,seconds FROM task_mark").fetchone() == ('c', 10000, None)
     assert db.execute("SELECT id,progress,daily FROM goal").fetchone() == ('g', 3 if version == 2 else 0, 0)
