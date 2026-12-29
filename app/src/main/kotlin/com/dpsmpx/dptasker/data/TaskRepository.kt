@@ -344,7 +344,13 @@ class TaskRepository(
         android.provider.Settings.Global.BOOT_COUNT, -1)
 
     private fun TimerEntity.parts(tick: Long, bootCount: Int, end: Long): TimeParts {
-        val saved = byDay?.let(TimeParts::decode) ?: TimeParts()
+        // Old paused rows may contain elapsed milliseconds without a day breakdown.
+        // Keep their total on the recovery date instead of silently turning it into zero.
+        val saved = byDay?.let(TimeParts::decode)?.takeIf { it.total == elapsed }
+            ?: if (elapsed == 0L) TimeParts() else {
+                val date = Instant.ofEpochMilli(end).atZone(ZoneId.systemDefault()).toLocalDate()
+                TimeParts(mapOf(date to elapsed))
+            }
         return saved.append(end, millis(tick, bootCount) - elapsed)
     }
 

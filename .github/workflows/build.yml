@@ -82,14 +82,15 @@ jobs:
           set -euo pipefail
           bash tools/setup-android-sdk.sh
           sudo chown "$(id -u)" /dev/kvm
-          sdkmanager "system-images;android-31;google_apis;x86_64" "emulator"
-          echo no | avdmanager create avd --name upgrade --package "system-images;android-31;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-31;google_apis;x86_64" "emulator"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name upgrade --package "system-images;android-31;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -avd upgrade -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
       - name: Проверка переноса данных и перезапуска
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           bash gradlew --console=plain :app:assembleDebug
           timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done' || {
             tail -50 "$RUNNER_TEMP/emulator.log"
