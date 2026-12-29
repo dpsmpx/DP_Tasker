@@ -12,29 +12,28 @@ import com.dpsmpx.dptasker.MainActivity
 import com.dpsmpx.dptasker.QuickAddActivity
 import com.dpsmpx.dptasker.R
 import com.dpsmpx.dptasker.TaskerApp
-import com.dpsmpx.dptasker.model.Task
-import java.time.LocalDate
-import java.time.LocalTime
+import com.dpsmpx.dptasker.model.Agenda
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Виджет «Сегодня»: просроченные и сегодняшние задачи, отметка и быстрое добавление. */
 object TaskWidget {
-    fun update(context: Context, tasks: List<Task>) {
+    fun update(context: Context, agenda: Agenda) {
         // До первой разблокировки виджеты системе недоступны.
         if (!context.getSystemService(UserManager::class.java).isUserUnlocked) return
         val manager = AppWidgetManager.getInstance(context)
         val ids = manager.getAppWidgetIds(ComponentName(context, TaskWidgetProvider::class.java))
         if (ids.isEmpty()) return
-        val today = LocalDate.now()
-        val due = tasks.filter { task -> !task.done && !task.permanent && task.date?.let { it <= today } == true }
-            .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
+        val due = agenda.tasks
         val items = RemoteViews.RemoteCollectionItems.Builder()
         due.take(30).forEachIndexed { index, task ->
             val row = RemoteViews(context.packageName, R.layout.widget_row)
-            val time = task.time?.let { TimeText.time(context, it.hour, it.minute) }
+            val time = agenda.blocks[task.id]?.let {
+                TimeText.time(context, it.start / 60 % 24, it.start % 60) + if (it.start >= 1440) " +1" else ""
+            } ?: task.time?.let { TimeText.time(context, it.hour, it.minute) }
             row.setTextViewText(R.id.title, listOfNotNull(time, task.title).joinToString(" "))
-            row.setOnClickFillInIntent(R.id.check, Intent().putExtra(TaskReceiver.EXTRA_ID, task.id))
+            row.setOnClickFillInIntent(R.id.check, Intent().putExtra(TaskReceiver.EXTRA_ID, task.id)
+                .putExtra(TaskReceiver.EXTRA_COMPLETION, java.util.UUID.randomUUID().toString()))
             items.addItem(index.toLong(), row)
         }
         val views = RemoteViews(context.packageName, R.layout.widget)
@@ -57,7 +56,7 @@ class TaskWidgetProvider : AppWidgetProvider() {
         val result = goAsync()
         TaskerApp.scope.launch {
             try {
-                TaskWidget.update(context, TaskerApp.graph(context).repository.tasks.first())
+                TaskWidget.update(context, TaskerApp.graph(context).repository.widgetAgenda.first())
             } finally {
                 result.finish()
             }

@@ -21,6 +21,7 @@ jobs:
 
       # Архивы DP_Tasker*.zip в корне (в том числе «DP_Tasker (1).zip») распаковываются и коммитятся.
       - name: Распаковка
+        if: github.ref == 'refs/heads/main'
         run: |
           shopt -s nullglob
           found=(DP_Tasker*.zip)
@@ -44,30 +45,45 @@ jobs:
       - name: Android SDK
         run: bash tools/setup-android-sdk.sh
 
-      - name: Ключ подписи
+      - name: Тесты
+        run: bash gradlew --console=plain :core:model:test
+
+      - name: Подписанная сборка
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          [ -n "$KEYSTORE_BASE64" ] || { echo "Нет секрета KEYSTORE_BASE64"; exit 1; }
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-
-      - name: Тесты и сборка
-        env:
-          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: bash gradlew --console=plain :core:model:test :app:assembleRelease
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?}" "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          unset KEYSTORE_BASE64
+          args=()
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(-Pprerelease); fi
+          bash gradlew --console=plain --no-configuration-cache "${args[@]}" :app:assembleRelease
 
-      - name: Релиз
-        # Только из main: сборка черновой ветки не должна становиться последним выпуском.
-        if: github.ref == 'refs/heads/main'
+      - name: Миграция баз версий 1 и 2
+        run: python3 tools/check-migrations.py release
+
+      - name: Проверка и публикация в GitHub Releases
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           VERSION="$(sed -n 's/^val appVersion = "\(.*\)"$/\1/p' app/build.gradle.kts).$GITHUB_RUN_NUMBER"
+          PACKAGE=com.dpsmpx.dptasker
+          flags=(--latest --generate-notes)
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            VERSION="$VERSION-beta"
+            flags=(--prerelease --latest=false --notes-file PRERELEASE.md)
+          fi
           APK="DP_Tasker-$VERSION.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK"
+          bash tools/verify-release.sh "$APK" "$PACKAGE" "$VERSION" "$GITHUB_RUN_NUMBER"
           gh release create "v$VERSION" "$APK" --target "$(git rev-parse HEAD)" \
-            --title "DP Tasker $VERSION" --generate-notes --latest \
-            || gh release upload "v$VERSION" "$APK" --clobber
+            --title "DP Tasker $VERSION" "${flags[@]}"

@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersion = "0.10"
+val appVersion = "0.12"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
 
 android {
@@ -16,6 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "com.dpsmpx.dptasker"
+        manifestPlaceholders["taskerLabel"] = "@string/app_name"
         minSdk = 31
         targetSdk = 37
         versionCode = runNumber ?: 1
@@ -44,7 +45,16 @@ android {
 
     buildTypes {
         getByName("release") {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // No fallback to a debug certificate for any build distributed to a phone.
+            signingConfig = signingConfigs.findByName("release")
+            if (providers.gradleProperty("prerelease").isPresent) {
+                versionNameSuffix = "-beta"
+            }
+        }
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["taskerLabel"] = "DP Tasker Debug"
         }
     }
 

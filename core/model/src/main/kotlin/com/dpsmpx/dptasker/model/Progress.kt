@@ -41,7 +41,7 @@ data class Progress(val perDay: Map<LocalDate, Int>, val today: LocalDate) {
 
     companion object {
         fun of(marks: List<TaskMark>, today: LocalDate, zone: ZoneId): Progress =
-            Progress(marks.groupingBy { Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate() }.eachCount(), today)
+            Progress(marks.groupingBy { it.day(zone) }.eachCount(), today)
     }
 }
 

@@ -31,7 +31,7 @@ class TaskerApp : Application() {
         super.onCreate()
         val graph = graph(this)
         graph.notifier.createChannels()
-        scope.launch { graph.repository.tasks.collect { TaskWidget.update(this@TaskerApp, it) } }
+        scope.launch { graph.repository.widgetAgenda.collect { TaskWidget.update(this@TaskerApp, it) } }
     }
 
     companion object {

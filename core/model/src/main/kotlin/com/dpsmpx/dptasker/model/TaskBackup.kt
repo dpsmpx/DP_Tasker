@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /** Цель в файле экспорта (без привязки к Room). */
-data class GoalBackup(val id: String, val title: String, val deadline: Long? = null, val createdAt: Long = 0L, val target: Int = 0, val progress: Int = 0)
+data class GoalBackup(val id: String, val title: String, val deadline: Long? = null, val createdAt: Long = 0L, val target: Int = 0, val progress: Int = 0, val daily: Boolean = false)
 
 /** Связь задача → цель. */
 data class GoalLinkBackup(val taskId: String, val goalId: String)
@@ -16,6 +16,8 @@ data class TaskBackup(
     val goals: List<GoalBackup> = emptyList(),
     val goalLinks: List<GoalLinkBackup> = emptyList(),
     val settings: Map<String, String> = emptyMap(),
+    val meters: List<Meter> = emptyList(),
+    val schedule: Schedule? = null,
 )
 
 class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -48,9 +50,14 @@ object TaskBackupFormat {
             "tasks" to backup.tasks.map(::taskMap),
             "taskMarks" to backup.marks.map(::markMap),
             "goals" to backup.goals.map { g ->
-                linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt, "target" to g.target, "progress" to g.progress)
+                linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt, "target" to g.target, "progress" to g.progress, "daily" to g.daily)
             },
             "settings" to backup.settings,
+            "schedule" to backup.schedule?.encode(),
+            "meters" to backup.meters.map { m ->
+                mapOf("id" to m.id,"title" to m.title,"base" to m.base,"min" to m.min,"max" to m.max,
+                    "low" to m.low,"high" to m.high,"day" to m.day,"tasks" to m.taskIds)
+            },
             "goalLinks" to backup.goalLinks.map { l ->
                 linkedMapOf("taskId" to l.taskId, "goalId" to l.goalId)
             },
@@ -70,7 +77,10 @@ object TaskBackupFormat {
             val o = Obj(root, "")
             TaskBackup(
                 tasks = o.objs("tasks").map(::task),
-                marks = o.objs("taskMarks").map { TaskMark(it.string("id"), it.string("taskId"), it.long("at")) },
+                marks = o.objs("taskMarks").map { TaskMark(it.string("id"), it.string("taskId"), it.long("at"),
+                    if (it.has("seconds")) it.long("seconds").also { s -> require(s >= 0) } else null,
+                    it.intOrNull("planned"), it.stringOrNull("title"), it.stringOrNull("day")?.let(LocalDate::parse),
+                    it.stringOrNull("byDay")?.let(TimeParts::decode)) },
                 goals = o.objs("goals").map {
                     GoalBackup(
                         id = it.string("id"),
@@ -79,9 +89,15 @@ object TaskBackupFormat {
                         createdAt = it.long("createdAt", 0L),
                         target = it.int("target", 0),
                         progress = it.int("progress", 0),
+                        daily = it.bool("daily", false),
                     )
                 },
                 settings = (root["settings"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }.orEmpty(),
+                schedule = o.stringOrNull("schedule")?.let(Schedule::decode),
+                meters = o.objs("meters").map {
+                    Meter(it.string("id"), it.string("title"), it.int("base"), it.int("min"), it.int("max"),
+                        it.int("low"), it.int("high"), it.long("day"), (it.raw["tasks"] as List<*>).map { id -> id as String })
+                },
                 goalLinks = o.objs("goalLinks").map {
                     GoalLinkBackup(taskId = it.string("taskId"), goalId = it.string("goalId"))
                 },
@@ -106,6 +122,8 @@ object TaskBackupFormat {
         "doneAt" to task.doneAt,
         "createdAt" to task.createdAt,
         "permanent" to task.permanent,
+        "archived" to task.archived,
+        "plan" to task.plan?.encode(),
         "parentId" to task.parentId,
         "difficulty" to task.difficulty.name,
         "urgency" to task.urgency.name,
@@ -113,7 +131,8 @@ object TaskBackupFormat {
         "remindAfterDays" to task.remindAfterDays,
     )
 
-    private fun markMap(mark: TaskMark): Map<String, Any?> = linkedMapOf("id" to mark.id, "taskId" to mark.taskId, "at" to mark.at)
+    private fun markMap(mark: TaskMark): Map<String, Any?> = linkedMapOf("id" to mark.id, "taskId" to mark.taskId, "at" to mark.at,
+        "seconds" to mark.seconds, "planned" to mark.planned, "title" to mark.title, "day" to mark.date?.toString(), "byDay" to mark.byDay?.encode())
 
     private fun task(o: Obj) = Task(
         id = o.string("id"),
@@ -127,6 +146,8 @@ object TaskBackupFormat {
         doneAt = if (o.has("doneAt")) o.long("doneAt") else null,
         createdAt = o.long("createdAt", 0L),
         permanent = o.bool("permanent", false),
+        archived = o.bool("archived", false),
+        plan = o.stringOrNull("plan")?.let(PlanRule::decode),
         parentId = o.stringOrNull("parentId"),
         difficulty = o.enum("difficulty", TaskLevel.NONE),
         urgency = o.enum("urgency", TaskLevel.NONE),

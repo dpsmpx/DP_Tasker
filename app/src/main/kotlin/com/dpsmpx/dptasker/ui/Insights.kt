@@ -61,10 +61,15 @@ fun GoalsStrip(tasks: List<Task>) {
     val dao = TaskerApp.graph(LocalContext.current).goals
     val goals by remember { dao.goals() }.collectAsStateWithLifecycle(emptyList())
     val links by remember { dao.links() }.collectAsStateWithLifecycle(emptyList())
-    val active = goals.map { goal ->
+    val repo = TaskerApp.graph(LocalContext.current).repository
+    val marks by repo.marks.collectAsStateWithLifecycle(emptyList())
+    val all by repo.allTasks.collectAsStateWithLifecycle(tasks)
+    val today = rememberToday()
+    val active = goals.sortedByDescending { it.daily }.map { goal ->
         val ids = links.filter { it.goalId == goal.id }.map { it.taskId }.toSet()
         val steps = tasks.filter { it.id in ids && !it.permanent && it.repeat == TaskRepeat.None }
         val fraction = when {
+            goal.daily -> com.dpsmpx.dptasker.model.dailyCount(ids,all,marks,today).let { it.done.toFloat()/it.total.coerceAtLeast(1) }
             goal.target > 0 -> goal.progress.toFloat() / goal.target
             steps.isEmpty() -> 0f
             else -> steps.count { it.done }.toFloat() / steps.size
@@ -77,7 +82,7 @@ fun GoalsStrip(tasks: List<Task>) {
             for ((goal, fraction) in active) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                        val count = if (goal.target > 0) " · ${goal.progress} из ${goal.target}" else ""
+                        val count = if (goal.daily) " · на день" else if (goal.target > 0) " · ${goal.progress} из ${goal.target}" else ""
                         Text(goal.title + count, style = MaterialTheme.typography.bodyMedium)
                         LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                     }

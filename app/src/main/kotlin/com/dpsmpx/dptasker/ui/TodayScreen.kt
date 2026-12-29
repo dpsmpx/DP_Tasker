@@ -1,6 +1,11 @@
 package com.dpsmpx.dptasker.ui
 
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.dpsmpx.dptasker.model.*
 import java.time.Instant
+import java.time.LocalDate
 import com.dpsmpx.dptasker.platform.TimeText
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.TextButton
@@ -47,8 +52,9 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /** Главный экран: только то, что требует внимания сегодня. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(snackbar: SnackbarHostState) {
+fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     val scope = rememberCoroutineScope()
@@ -56,32 +62,32 @@ fun TodayScreen(snackbar: SnackbarHostState) {
     val loaded by graph.repository.tasks.collectAsStateWithLifecycle(null)
     val marks by graph.repository.marks.collectAsStateWithLifecycle(emptyList())
     val today = rememberToday()
-    val now = rememberNowMillis(60_000L)
     var editing by remember { mutableStateOf<Task?>(null) }
     var creating by remember { mutableStateOf(false) }
     val tasks = loaded ?: return
     val open = tasks.filter { !it.done }
-    val due = open.filter { task -> !task.permanent && task.date?.let { it <= today } == true }
-        .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
-    val (late, current) = due.partition { task -> task.date?.let { it < today } == true }
-    val stats = marks.groupBy { it.taskId }.mapValues { (_, list) -> TaskHistory.stats(list.map { it.at }) }
+    val schedule by graph.repository.schedule.collectAsStateWithLifecycle(null)
+    val doneToday = remember(marks,today) { marks.filter { it.onDay(today) }.mapTo(hashSetOf()) { it.taskId } }
+    val (due, blocks) = remember(tasks, schedule, today, doneToday) { agenda(tasks, schedule, today, doneToday) }
+    val late = due.filter { it.date?.isBefore(today) == true }
+    var moving by remember { mutableStateOf<Task?>(null) }
+    val dock = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-    fun postpone(task: Task) {
+    fun postpone(task: Task, date: LocalDate = today.plusDays(1)) {
         scope.launch {
             if (task.repeat != TaskRepeat.None) {
                 snackbar.showSnackbar("Повторяющуюся задачу перенесите в редакторе")
                 return@launch
             }
-            persist { graph.repository.saveTask(task.copy(date = today.plusDays(1))) }
-            val result = snackbar.showSnackbar("Перенесено на завтра", "Отменить", duration = SnackbarDuration.Short)
+            persist { graph.repository.saveTask(task.copy(date = date)) }
+            val result = snackbar.showSnackbar("Перенесено · ${TimeText.date(context, date)}", "Отменить", duration = SnackbarDuration.Short)
             if (result == SnackbarResult.ActionPerformed) persist { graph.repository.saveTask(task) }
         }
     }
 
     var showSoon by rememberSaveable { mutableStateOf(false) }
     var showRoutine by rememberSaveable { mutableStateOf(true) }
-    val doneToday = marks.filter { Instant.ofEpochMilli(it.at).atZone(ZoneId.systemDefault()).toLocalDate() == today }.map { it.taskId }.toSet()
-    val routine = open.filter { it.permanent && it.id !in doneToday }
+    val routine = open.filter { it.permanent && it.id !in doneToday && it.id !in blocks }
     val soon = open.filter { task -> !task.permanent && task.date?.let { it > today && it <= today.plusDays(7) } == true }
         .sortedWith(compareBy<Task>({ it.date }, { it.time ?: LocalTime.MAX }))
     // Повторяющиеся не двигаются: сместилось бы расписание.
@@ -96,56 +102,91 @@ fun TodayScreen(snackbar: SnackbarHostState) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-            item { ReminderHealth(problemsOnly = true) }
-            if (prefs.showQuick) item { QuickAddBar() }
-            if (due.isEmpty()) {
-                item { Text("Свободный день 🌿 Добавьте дело кнопкой «+».", Modifier.padding(24.dp)) }
+    var extra by rememberSaveable { mutableStateOf(false) }
+    var journal by rememberSaveable { mutableStateOf(false) }
+    var timer by remember { mutableStateOf<Task?>(null) }
+    var random by rememberSaveable { mutableStateOf(false) }
+    val session by graph.repository.timer.collectAsStateWithLifecycle(null)
+    val remaining = due.count { it.id !in doneToday }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        DayHeader(today, doneToday.size, remaining + doneToday.size, prefs.showHeader) { journal = true }
+        Modes(listOf("Список", "План"), mode, onMode)
+        if (mode == 1) {
+            dock.SaveableStateProvider("plan-$today") {
+                DayPlanScreen(tasks, marks, today, schedule, snackbar, { editing = it }, { timer = it })
             }
-            for ((title, list) in listOf("Просрочено" to late, "Сегодня" to current)) {
-                if (list.isEmpty()) continue
-                item(key = title) { GroupTitle(title) }
-                if (title == "Просрочено" && movable.isNotEmpty()) {
-                    item(key = "move") { TextButton(onClick = { moveOverdue() }) { Text("Перенести на сегодня: ${movable.size}") } }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                item { ReminderHealth(problemsOnly = true) }
+                if (due.isEmpty()) item { Text("На сегодня всё", Modifier.padding(16.dp)) }
+                if (movable.size > 1) item {
+                    TextButton(onClick = ::moveOverdue) { Text("Перенести просроченные на сегодня · ${movable.size}") }
                 }
-                items(list, key = { it.id }) { task ->
-                    Swipe(prefs.swipe, onRight = { markDone(context, scope, snackbar, task) }, onLeft = { postpone(task) }) {
-                        TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
-                    }
-                }
-            }
-            if (prefs.showRoutine && routine.isNotEmpty()) {
-                item(key = "routine") {
-                    TextButton(onClick = { showRoutine = !showRoutine }) { Text("Постоянные, сегодня не отмечены: ${routine.size} " + if (showRoutine) "▾" else "▸") }
-                }
-                if (showRoutine) {
-                    items(routine, key = { it.id }) { task ->
-                        TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
-                    }
-                }
-            }
-            if (prefs.showSoon && soon.isNotEmpty()) {
-                item(key = "soon") {
-                    TextButton(onClick = { showSoon = !showSoon }) { Text("Впереди 7 дней: ${soon.size} " + if (showSoon) "▾" else "▸") }
-                }
-                if (showSoon) {
-                    for ((date, list) in soon.groupBy { it.date!! }) {
-                        item(key = "d$date") { GroupTitle(TimeText.date(context, date)) }
-                        items(list, key = { it.id }) { task ->
-                            TaskRow(task, 0, open, false, stats[task.id], now, today, onToggle = {}, onDone = { markDone(context, scope, snackbar, task) }, onOpen = { editing = task })
+                items(due, key = { it.id }) { task ->
+                    val overdue = task.date?.isBefore(today) == true
+                    val block = blocks[task.id]
+                    val info = listOfNotNull(
+                        block?.let { clock(it.start) + "–" + clock(it.end) },
+                        if (overdue) "Просрочено · ${TimeText.date(context, task.date!!)}"
+                        else task.time?.let { "До ${TimeText.time(context, it.hour, it.minute)}" }
+                            ?: task.plan?.fixed?.let { "Начало в ${clock(it)}" }
+                    ).joinToString(" · ")
+                    val complete = { markDone(context, scope, snackbar, task) }
+                    Swipe(prefs.swipe, onRight = complete, onLeft = {
+                        if (task.permanent) editing = task else postpone(task)
+                    }) {
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(12.dp)) {
+                            TodayRow(task, info, overdue, complete, { editing = task }, { timer = task }) {
+                                if (!task.permanent && task.repeat == TaskRepeat.None) moving = task else editing = task
+                            }
                         }
                     }
                 }
+                item { OptionRow("Ещё", icon = AppIcons.ExpandMore) { extra = true } }
             }
-            if (prefs.showReview) item { SundayReview(tasks, today) }
-            if (prefs.showHeader) item { TodayHeader(tasks, Progress.of(marks, today, ZoneId.systemDefault())) }
-            if (prefs.showGoals) item { GoalsStrip(tasks) }
-        }
-        FloatingActionButton(onClick = { creating = true }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-            Icon(AppIcons.Add, contentDescription = "Новая задача")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    if (session != null) {
+                        val running = open.find { it.id == session?.taskId }
+                        if (running != null) TimerStrip(running, session!!) { timer = running }
+                    } else if (prefs.showQuick) dock.SaveableStateProvider("quick") { QuickAddBar() }
+                }
+                FloatingActionButton(onClick = { creating = true }, modifier = Modifier.size(50.dp)) {
+                    Icon(AppIcons.Add, contentDescription = "Новая задача")
+                }
+            }
         }
     }
+    moving?.let { task ->
+        val utc = java.time.ZoneOffset.UTC
+        val picker = rememberDatePickerState(initialSelectedDateMillis = today.atStartOfDay(utc).toInstant().toEpochMilli())
+        DatePickerDialog(onDismissRequest = { moving = null }, confirmButton = {
+            TextButton(onClick = {
+                picker.selectedDateMillis?.let { postpone(task, Instant.ofEpochMilli(it).atZone(utc).toLocalDate()) }
+                moving = null
+            }, enabled = picker.selectedDateMillis != null) { Text("Перенести") }
+        }, dismissButton = { TextButton(onClick = { moving = null }) { Text("Отмена") } }) { DatePicker(picker) }
+    }
+    val moreMessages = remember { SnackbarHostState() }
+    if (extra) FormPage("Ещё на сегодня", { extra = false }, snackbar = moreMessages) {
+        OptionRow("Случайная задача", icon = AppIcons.TaskOpen) { random = true }
+        OptionRow("Отметки за день", icon = AppIcons.TaskDone) { journal = true }
+        if (prefs.showRoutine && routine.isNotEmpty()) {
+            OptionRow("Постоянные · ${routine.size}") { showRoutine = !showRoutine }
+            if (showRoutine) for (t in routine) TodayRow(t, "", false, { markDone(context,scope,moreMessages,t) }, { editing=t }, { timer=t })
+        }
+        if (prefs.showSoon && soon.isNotEmpty()) {
+            OptionRow("Впереди 7 дней · ${soon.size}") { showSoon = !showSoon }
+            if (showSoon) for (t in soon) OptionRow(t.title, dueText(context,t.date,t.time,today)) { editing = t }
+        }
+        if (prefs.showReview) SundayReview(tasks, today)
+        if (prefs.showGoals) GoalsStrip(tasks)
+    }
+    if (random) RandomPicker(tasks, doneToday, { editing = it }, { random = false }) { random = false; timer = it }
+    if (journal) FormPage("Отметки за сегодня", { journal=false }) {
+        JournalRows(tasks, marks.filter { it.onDay(today) })
+    }
+    timer?.let { t -> TimerPage(t, if (extra) moreMessages else snackbar) { timer = null } }
     if (creating) TaskEditor(null, today, onDismiss = { creating = false })
     editing?.let { task -> TaskEditor(task, today, onDismiss = { editing = null }) }
 }

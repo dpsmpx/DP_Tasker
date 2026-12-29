@@ -69,6 +69,7 @@ import com.dpsmpx.dptasker.persistLater
 import com.dpsmpx.dptasker.platform.PhoneCalendarInfo
 import com.dpsmpx.dptasker.platform.TaskCalendar
 import com.dpsmpx.dptasker.platform.TimeText
+import com.dpsmpx.dptasker.model.PlanRule
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -145,14 +146,22 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     val context = LocalContext.current
     val resources = LocalResources.current
     val repository = TaskerApp.graph(context).repository
+    val timerSession by repository.timer.collectAsStateWithLifecycle(null)
     val calendarSettings by TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle()
     val all by repository.tasks.collectAsStateWithLifecycle(emptyList())
     val advanced = rememberTasksAdvanced()
     val goalDao = TaskerApp.graph(context).goals
     val goals by remember { goalDao.goals() }.collectAsStateWithLifecycle(emptyList())
     val links by remember { goalDao.links() }.collectAsStateWithLifecycle(emptyList())
-    // null — выбор цели не менялся.
-    var pickedGoal by rememberSaveable { mutableStateOf<String?>(null) }
+    val meters by remember { goalDao.meters() }.collectAsStateWithLifecycle(emptyList())
+    val meterLinks by remember { goalDao.meterLinks() }.collectAsStateWithLifecycle(emptyList())
+    var goalIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var meterIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    val chosenGoals = goalIds ?: links.filter { it.taskId == task?.id }.map { it.goalId }
+    val chosenMeters = meterIds ?: meterLinks.filter { it.taskId == task?.id }.map { it.meterId }
+    var planText by rememberSaveable { mutableStateOf(task?.plan?.encode()) }
+    val plan = planText?.let(PlanRule::decode)
+    var page by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf(task?.title.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(task?.note.orEmpty()) }
     var isPermanent by rememberSaveable { mutableStateOf(task?.permanent ?: permanent) }
@@ -179,6 +188,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
         val nudgeChanged = base.remindLate != remindLate || base.remindAfterDays != remindAfterDays || base.permanent != isPermanent
         val saved = base.copy(
             title = title,
+            plan = plan,
             note = note,
             permanent = isPermanent,
             date = if (isPermanent) null else date,
@@ -195,18 +205,19 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             done = if (isPermanent) false else base.done,
         )
         onDismiss()
-        val goal = pickedGoal
-        persistLater {
-            repository.saveTask(saved)
-            if (goal != null) {
-                if (goal.isEmpty()) goalDao.unlink(saved.id) else goalDao.link(GoalLinkEntity(saved.id, goal))
-            }
-        }
+        val gs = goalIds
+        val ms = meterIds
+        persistLater { repository.saveTask(saved, gs, ms) }
     }
 
     var askDiscard by remember { mutableStateOf(false) }
     fun close() {
-        if (title != task?.title.orEmpty() || note != task?.note.orEmpty()) askDiscard = true else onDismiss()
+        if (title != task?.title.orEmpty() || note != task?.note.orEmpty() || goalIds != null || meterIds != null ||
+            plan != task?.plan || date != (if (task == null && !permanent) today else task?.date) ||
+            time != task?.time || reminder != task?.reminder || repeat != (task?.repeat ?: TaskRepeat.None) ||
+            isPermanent != (task?.permanent ?: permanent) || difficulty != (task?.difficulty ?: TaskLevel.NONE) ||
+            urgency != (task?.urgency ?: TaskLevel.NONE) || inCalendar != (task?.inCalendar ?: false) ||
+            remindAfterDays != task?.remindAfterDays || remindLate != (task?.remindLate ?: false)) askDiscard = true else onDismiss()
     }
     if (askDiscard) {
         AlertDialog(
@@ -236,6 +247,29 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    SurfaceCard {
+                        OptionRow(if (isPermanent) "Постоянная задача" else "Срок",
+                            if (isPermanent) "Тихие напоминания" else dueText(context,date,time,today), AppIcons.Clock) { page="date" }
+                        if (!isPermanent && date != null) {
+                            OptionRow("Напоминание и повтор", reminderName(context, reminder) + " · " +
+                                stringResource(repeatKindName(repeat.kind()))) { page="date" }
+                        }
+                    }
+                    SurfaceCard {
+                        OptionRow("Планирование", plan?.summary() ?: "Не участвует", AppIcons.Settings) { page="plan" }
+                        OptionRow("Связи", "Цели · ${chosenGoals.size}    Показатели · ${chosenMeters.size}", AppIcons.TaskDone) { page="links" }
+                    }
+                    SurfaceCard {
+                        OptionRow("Заметка", note.take(48)) { page="note" }
+                        OptionRow("Другие параметры", if (subtasks.isEmpty()) "" else "Подзадачи · ${subtasks.size}") { page="other" }
+                    }
+                }
+            }
+        }
+    }
+
+    when (page) {
+        "note" -> FormPage("Заметка", { page="" }, { page="" }) {
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it.take(Task.MAX_NOTE) },
@@ -243,7 +277,8 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    GoalPicker(goals, pickedGoal ?: links.firstOrNull { it.taskId == task?.id }?.goalId.orEmpty()) { pickedGoal = it }
+        }
+        "date" -> FormPage("Срок и напоминания", { page="" }, { page="" }) {
                     SwitchRow(stringResource(R.string.tasks_permanent), isPermanent, stringResource(R.string.tasks_permanent_text)) { isPermanent = it }
                     if (isPermanent) {
                         SwitchRow(stringResource(R.string.tasks_remind_late), remindLate, stringResource(R.string.tasks_remind_late_text)) { remindLate = it }
@@ -318,6 +353,8 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                             if (on) calendarSetup { inCalendar = true } else inCalendar = false
                         }
                     }
+        }
+        "other" -> FormPage("Другие параметры", { page="" }, { page="" }) {
                     // Сложность, срочность и новые подзадачи — за настройкой (D-036, п. 3).
                     if (advanced) {
                         ChoiceStepper(stringResource(R.string.tasks_difficulty), TaskLevel.entries.toList(), difficulty, text = { resources.getString(levelName(it)) }) { difficulty = it }
@@ -339,11 +376,23 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                         HorizontalDivider()
                         TextButton(onClick = { confirmDelete = true }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
                     }
-                }
-            }
+            if (task != null && timerSession?.taskId == task.id)
+                Text("Перед архивированием завершите или сбросьте таймер.")
+            else if (task != null) TextButton(onClick = {
+                onDismiss()
+                persistLater { repository.archive(task.id, true) }
+            }) { Text("Переместить в архив") }
+        }
+        "links" -> LinkEditor(goals, meters, chosenGoals, chosenMeters, { page="" }) { gs, ms ->
+            goalIds = gs
+            meterIds = ms
+            page=""
+        }
+        "plan" -> RuleEditor(plan, all.filter { it.id != task?.id && !it.done }, { page="" }) {
+            planText = it?.encode()
+            page=""
         }
     }
-
     when (picking) {
         "date" -> {
             val state = rememberDatePickerState(initialSelectedDateMillis = (date ?: today).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
@@ -369,12 +418,17 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     if (addingSubtask && task != null) TaskEditor(null, today, onDismiss = { addingSubtask = false }, parentId = task.id, permanent = task.permanent)
     openSubtask?.let { sub -> TaskEditor(sub, today, onDismiss = { openSubtask = null }) }
     if (confirmDelete && task != null) {
-        val nested = TaskTree.descendants(all, task.id).size
+        val completeList by repository.allTasks.collectAsStateWithLifecycle(all)
+        val children = TaskTree.descendants(completeList, task.id)
+        val nested = children.size
+        val history by repository.marks.collectAsStateWithLifecycle(emptyList())
+        val losses = history.count { it.taskId == task.id || it.taskId in children }
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.tasks_delete_title)) },
             text = {
-                Text(if (nested == 0) task.title else task.title + "\n" + pluralStringResource(R.plurals.tasks_delete_subtasks, nested, nested))
+                Text((if (nested == 0) task.title else task.title + "\n" + pluralStringResource(R.plurals.tasks_delete_subtasks, nested, nested)) +
+                    "\nБудут удалены связи и отметки ($losses). Архив сохраняет историю.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -403,8 +457,8 @@ private fun TaskHistoryBlock(task: Task) {
     val stats = TaskHistory.stats(marks.map { it.at })
     val now = rememberNowMillis(60_000L)
     var showAll by rememberSaveable { mutableStateOf(false) }
-    var adding by rememberSaveable { mutableStateOf<String?>(null) }
-    var addDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var editingMark by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<TaskMark?>(null) }
     Text(stringResource(R.string.tasks_history), style = MaterialTheme.typography.titleSmall)
     val last = stats.last
@@ -425,38 +479,23 @@ private fun TaskHistoryBlock(task: Task) {
         val index = marks.indexOf(mark)
         val gap = if (index > 0) mark.at - marks[index - 1].at else null
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable { editingMark = mark.id }) {
                 Text(DateUtils.formatDateTime(context, mark.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_ABBREV_MONTH))
+                mark.seconds?.let { seconds ->
+                    val label = if (mark.id.startsWith("pyd-")) "Сумма за день" else "Длительность"
+                    Text("$label · " + "%02d:%02d:%02d".format(seconds/3600, seconds/60%60, seconds%60),
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (gap != null) Text(stringResource(R.string.tasks_after_previous, elapsedText(context, gap)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = { deleting = mark }) { Icon(AppIcons.Delete, contentDescription = stringResource(R.string.tasks_delete_mark)) }
         }
     }
     if (newest.size > shown.size) TextButton(onClick = { showAll = true }) { Text(stringResource(R.string.tasks_more, newest.size - shown.size)) }
-    TextButton(onClick = { adding = "date" }) { Text(stringResource(R.string.tasks_add_mark)) }
-
-    when (adding) {
-        "date" -> {
-            val state = rememberDatePickerState(initialSelectedDateMillis = LocalDate.now().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-            DatePickerDialog(
-                onDismissRequest = { adding = null },
-                confirmButton = {
-                    TextButton(onClick = {
-                        addDate = state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-                        adding = if (addDate != null) "time" else null
-                    }) { Text(stringResource(R.string.ok)) }
-                },
-                dismissButton = { TextButton(onClick = { adding = null }) { Text(stringResource(R.string.cancel)) } },
-            ) { DatePicker(state) }
-        }
-        "time" -> TimePickerDialog(12, 0, onDismiss = { adding = null }) { hour, minute ->
-            val day = addDate
-            adding = null
-            if (day != null) {
-                val at = day.atTime(hour, minute).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                persistLater { repository.addMark(task.id, at) }
-            }
-        }
+    TextButton(onClick = { adding = true }) { Text(stringResource(R.string.tasks_add_mark)) }
+    if (adding) MarkEditor(task, null) { adding = false }
+    marks.find { it.id == editingMark }?.let { mark ->
+        MarkEditor(task, mark) { editingMark = null }
     }
     deleting?.let { mark ->
         AlertDialog(

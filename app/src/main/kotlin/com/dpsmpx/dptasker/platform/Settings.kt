@@ -8,13 +8,19 @@ import kotlinx.coroutines.flow.StateFlow
 data class Prefs(
     val taskCalendar: Long? = null,
     /** Доска, сложность и срочность — выключены по умолчанию (простота). */
+    val dayStart: Int = 360,
+    val dayEnd: Int = 1380,
+    val dayGap: Int = 0,
     val advanced: Boolean = false,
     /** Час утренней сводки; 0 — выключена. */
     val digestHour: Int = 8,
     val theme: Int = 0,
     val accent: Int = 0,
     val order: List<String> = listOf("TODAY", "TASKS", "GOALS", "STATS"),
+    val focusGoal: String = "",
+    val focusMeters: List<String> = emptyList(),
     val showHeader: Boolean = true,
+    val showTimer: Boolean = true,
     val showQuick: Boolean = true,
     val swipe: Boolean = true,
     val showRoutine: Boolean = true,
@@ -30,12 +36,18 @@ class Settings(context: Context) {
     private val mutable = MutableStateFlow(
         Prefs(
             taskCalendar = if (store.contains("taskCalendar")) store.getLong("taskCalendar", 0L) else null,
+            dayStart = store.getInt("dayStart", 360),
+            dayEnd = store.getInt("dayEnd", 1380),
+            dayGap = store.getInt("dayGap", 0),
             advanced = store.getBoolean("advanced", false),
             digestHour = store.getInt("digestHour", 8),
             theme = store.getInt("theme", 0),
             accent = store.getInt("accent", 0),
             order = store.getString("order", null)?.split(",") ?: Prefs().order,
+            focusGoal = store.getString("focusGoal", "").orEmpty(),
+            focusMeters = listOfNotNull(store.getString("meter1", null), store.getString("meter2", null)),
             showHeader = store.getBoolean("showHeader", true),
+            showTimer = store.getBoolean("showTimer", true),
             showQuick = store.getBoolean("showQuick", true),
             swipe = store.getBoolean("swipe", true),
             showRoutine = store.getBoolean("showRoutine", true),
@@ -52,8 +64,15 @@ class Settings(context: Context) {
     /** Настройки для файла копии; календарь привязан к телефону и не переносится. */
     fun export(): Map<String, String> = mutable.value.run {
         mapOf(
+            "dayStart" to "$dayStart",
+            "dayEnd" to "$dayEnd",
+            "dayGap" to "$dayGap",
             "advanced" to "$advanced",
+            "focusGoal" to focusGoal,
+            "meter1" to focusMeters.getOrNull(0).orEmpty(),
+            "meter2" to focusMeters.getOrNull(1).orEmpty(),
             "showHeader" to "$showHeader",
+            "showTimer" to "$showTimer",
             "showQuick" to "$showQuick",
             "swipe" to "$swipe",
             "showRoutine" to "$showRoutine",
@@ -73,8 +92,14 @@ class Settings(context: Context) {
         fun flag(key: String, old: Boolean) = saved[key]?.toBooleanStrictOrNull() ?: old
         fun number(key: String, old: Int) = saved[key]?.toIntOrNull() ?: old
         p.copy(
+            dayStart = number("dayStart", p.dayStart).coerceIn(0,1439),
+            dayEnd = number("dayEnd", p.dayEnd).coerceIn(0,1439),
+            dayGap = number("dayGap", p.dayGap).coerceIn(0,60),
             advanced = flag("advanced", p.advanced),
+            focusGoal = saved["focusGoal"] ?: p.focusGoal,
+            focusMeters = if ("meter1" in saved) listOfNotNull(saved["meter1"],saved["meter2"]).filter { it.isNotBlank() }.distinct() else p.focusMeters,
             showHeader = flag("showHeader", p.showHeader),
+            showTimer = flag("showTimer", p.showTimer),
             showQuick = flag("showQuick", p.showQuick),
             swipe = flag("swipe", p.swipe),
             showRoutine = flag("showRoutine", p.showRoutine),
@@ -96,7 +121,13 @@ class Settings(context: Context) {
         val calendar = new.taskCalendar
         val editor = store.edit()
         if (calendar != null) editor.putLong("taskCalendar", calendar) else editor.remove("taskCalendar")
+        editor.putString("focusGoal",new.focusGoal)
+        editor.putString("meter1",new.focusMeters.getOrNull(0))
+        editor.putString("meter2",new.focusMeters.getOrNull(1))
+        editor.putInt("dayStart", new.dayStart)
+        editor.putInt("dayEnd", new.dayEnd)
+        editor.putInt("dayGap", new.dayGap)
         editor.putBoolean("advanced", new.advanced).putInt("theme", new.theme).putInt("digestHour", new.digestHour).putInt("accent", new.accent).putString("order", new.order.joinToString(","))
-            .putBoolean("showHeader", new.showHeader).putBoolean("showQuick", new.showQuick).putBoolean("swipe", new.swipe).putBoolean("showRoutine", new.showRoutine).putBoolean("showSoon", new.showSoon).putBoolean("showGoals", new.showGoals).putBoolean("showReview", new.showReview).putString("hidden", new.hidden.joinToString(",")).putInt("density", new.density).apply()
+            .putBoolean("showHeader", new.showHeader).putBoolean("showTimer", new.showTimer).putBoolean("showQuick", new.showQuick).putBoolean("swipe", new.swipe).putBoolean("showRoutine", new.showRoutine).putBoolean("showSoon", new.showSoon).putBoolean("showGoals", new.showGoals).putBoolean("showReview", new.showReview).putString("hidden", new.hidden.joinToString(",")).putInt("density", new.density).apply()
     }
 }

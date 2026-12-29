@@ -47,6 +47,8 @@ data class TaskEntity(
     val remindAfterDays: Int? = null,
     /** Своё у телефона: для какой отметки уже было тихое напоминание. */
     val nudged: Long? = null,
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    val plan: String? = null,
 )
 
 /** Отметка «сделано» своей задачи (D-033): когда, мс UTC. */
@@ -55,10 +57,29 @@ data class TaskMarkEntity(
     @PrimaryKey val id: String,
     val taskId: String,
     val at: Long,
+    val seconds: Long? = null,
+    val planned: Int? = null,
+    val title: String? = null,
+    val day: String? = null,
+    val byDay: String? = null,
 )
 
 @Dao
 interface TaskDao {
+    @Query("SELECT * FROM timer WHERE id = 1")
+    fun timer(): Flow<TimerEntity?>
+    @Query("SELECT * FROM timer WHERE id = 1")
+    suspend fun activeTimer(): TimerEntity?
+    @Upsert suspend fun setTimer(timer: TimerEntity)
+    @Query("DELETE FROM timer WHERE taskId = :task")
+    suspend fun clearTimer(task: String)
+
+    @Query("SELECT * FROM day_plan WHERE id=1")
+    fun schedule(): Flow<SavedDay?>
+    @Query("SELECT * FROM day_plan WHERE id=1")
+    suspend fun savedPlan(): SavedDay?
+    @Upsert suspend fun setPlan(plan: SavedDay)
+
     @Query("SELECT * FROM task ORDER BY createdAt")
     fun tasks(): Flow<List<TaskEntity>>
 
@@ -95,7 +116,7 @@ interface TaskDao {
     suspend fun deleteMarksOf(taskId: String)
 }
 
-@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class], version = 2, exportSchema = false)
+@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class, MeterEntity::class, MeterLink::class, TimerEntity::class, SavedDay::class], version = 3, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
     abstract fun goals(): GoalDao
@@ -111,7 +132,7 @@ abstract class TaskDatabase : RoomDatabase() {
                 context.createDeviceProtectedStorageContext(),
                 TaskDatabase::class.java,
                 "tasker.db",
-            ).addMigrations(ADD_GOAL_NUMBERS).build()
+            ).addMigrations(ADD_GOAL_NUMBERS, ADD_PLANNING).build()
     }
 }
 
@@ -125,14 +146,34 @@ data class GoalEntity(
     /** Числовая цель («12 книг»); 0 — без числа. */
     @ColumnInfo(defaultValue = "0") val target: Int = 0,
     @ColumnInfo(defaultValue = "0") val progress: Int = 0,
+    @ColumnInfo(defaultValue = "0") val daily: Boolean = false,
 )
 
-/** Задача относится не больше чем к одной цели. */
-@Entity(tableName = "goal_link")
-data class GoalLinkEntity(@PrimaryKey val taskId: String, val goalId: String)
+@Entity(tableName = "goal_link", primaryKeys = ["taskId", "goalId"])
+data class GoalLinkEntity(val taskId: String, val goalId: String)
 
 @Dao
 interface GoalDao {
+    @Query("DELETE FROM goal_link WHERE taskId = :task AND goalId = :goal")
+    suspend fun unlinkPair(task: String, goal: String)
+
+    @Query("SELECT * FROM meter ORDER BY title")
+    fun meters(): Flow<List<MeterEntity>>
+    @Query("SELECT * FROM meter")
+    suspend fun allMeters(): List<MeterEntity>
+    @Upsert suspend fun saveMeter(m: MeterEntity)
+    @Query("DELETE FROM meter WHERE id = :id")
+    suspend fun deleteMeter(id: String)
+    @Query("SELECT * FROM meter_link")
+    fun meterLinks(): Flow<List<MeterLink>>
+    @Query("SELECT * FROM meter_link")
+    suspend fun allMeterLinks(): List<MeterLink>
+    @Query("DELETE FROM meter_link WHERE taskId = :id")
+    suspend fun unlinkMeters(id: String)
+    @Query("DELETE FROM meter_link WHERE meterId = :id")
+    suspend fun clearMeter(id: String)
+    @Upsert suspend fun connect(link: MeterLink)
+
     @Query("SELECT * FROM goal ORDER BY createdAt")
     fun goals(): Flow<List<GoalEntity>>
 
@@ -165,5 +206,50 @@ private val ADD_GOAL_NUMBERS = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `goal` ADD COLUMN `target` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE `goal` ADD COLUMN `progress` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+@Entity(tableName = "meter")
+data class MeterEntity(
+    @PrimaryKey val id: String, val title: String, val base: Int, val min: Int, val max: Int,
+    val low: Int, val high: Int, val day: Long,
+) {
+    fun model(ids: List<String>) = com.dpsmpx.dptasker.model.Meter(id,title,base,min,max,low,high,day,ids)
+}
+
+@Entity(tableName = "meter_link", primaryKeys = ["taskId", "meterId"])
+data class MeterLink(val taskId: String, val meterId: String)
+
+@Entity(tableName = "timer")
+data class TimerEntity(
+    val taskId: String, val elapsed: Long, val start: Long?, val boot: Int,
+    val byDay: String? = null,
+    @PrimaryKey val id: Int = 1,
+) {
+    fun millis(now: Long, currentBoot: Int): Long =
+        elapsed + if (boot == currentBoot && start != null) (now - start).coerceAtLeast(0L) else 0L
+}
+
+@Entity(tableName = "day_plan")
+data class SavedDay(val value: String, @PrimaryKey val id: Int = 1)
+
+private val ADD_PLANNING = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE task ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE task ADD COLUMN plan TEXT")
+        db.execSQL("ALTER TABLE task_mark ADD COLUMN seconds INTEGER")
+        db.execSQL("ALTER TABLE task_mark ADD COLUMN planned INTEGER")
+        db.execSQL("ALTER TABLE task_mark ADD COLUMN title TEXT")
+        db.execSQL("ALTER TABLE task_mark ADD COLUMN day TEXT")
+        db.execSQL("ALTER TABLE task_mark ADD COLUMN byDay TEXT")
+        db.execSQL("ALTER TABLE goal ADD COLUMN daily INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE goal_link RENAME TO old_goal_link")
+        db.execSQL("CREATE TABLE goal_link (taskId TEXT NOT NULL, goalId TEXT NOT NULL, PRIMARY KEY(taskId, goalId))")
+        db.execSQL("INSERT INTO goal_link SELECT taskId,goalId FROM old_goal_link")
+        db.execSQL("DROP TABLE old_goal_link")
+        db.execSQL("CREATE TABLE meter (id TEXT NOT NULL PRIMARY KEY,title TEXT NOT NULL,base INTEGER NOT NULL,min INTEGER NOT NULL,max INTEGER NOT NULL,low INTEGER NOT NULL,high INTEGER NOT NULL,day INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE meter_link (taskId TEXT NOT NULL,meterId TEXT NOT NULL,PRIMARY KEY(taskId,meterId))")
+        db.execSQL("CREATE TABLE timer (id INTEGER NOT NULL PRIMARY KEY,taskId TEXT NOT NULL,elapsed INTEGER NOT NULL,start INTEGER,boot INTEGER NOT NULL,byDay TEXT)")
+        db.execSQL("CREATE TABLE day_plan (id INTEGER NOT NULL PRIMARY KEY,value TEXT NOT NULL)")
     }
 }

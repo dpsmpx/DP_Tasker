@@ -3,6 +3,7 @@ package com.dpsmpx.dptasker.data
 import com.dpsmpx.dptasker.model.Task
 import com.dpsmpx.dptasker.model.TaskLevel
 import com.dpsmpx.dptasker.model.TaskMark
+import com.dpsmpx.dptasker.model.TimeParts
 import com.dpsmpx.dptasker.model.TaskRepeat
 import java.time.LocalDate
 import java.time.LocalTime
@@ -27,6 +28,8 @@ fun TaskEntity.toModel() = Task(
     inCalendar = inCalendar,
     eventId = eventId,
     nudged = nudged,
+    archived = archived,
+    plan = plan?.let(com.dpsmpx.dptasker.model.PlanRule::decode),
 )
 
 fun Task.toEntity() = TaskEntity(
@@ -49,8 +52,10 @@ fun Task.toEntity() = TaskEntity(
     remindLate = remindLate,
     remindAfterDays = remindAfterDays,
     nudged = nudged,
+    archived = archived,
+    plan = plan?.encode(),
 )
 
-fun TaskMarkEntity.toModel() = TaskMark(id, taskId, at)
+fun TaskMarkEntity.toModel() = TaskMark(id, taskId, at, seconds, planned, title, day?.let(LocalDate::parse), byDay?.let(TimeParts::decode))
 
-fun TaskMark.toEntity() = TaskMarkEntity(id, taskId, at)
+fun TaskMark.toEntity() = TaskMarkEntity(id, taskId, at, seconds, planned, title, date?.toString(), byDay?.encode())
