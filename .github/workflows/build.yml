@@ -83,19 +83,37 @@ jobs:
           bash tools/setup-android-sdk.sh
           sudo chown "$(id -u)" /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-31;google_apis;x86_64" "emulator"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name upgrade --package "system-images;android-31;google_apis;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd upgrade -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/upgrade.avd"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name upgrade \
+            --path "$avd" --package "system-images;android-31;google_apis;x86_64" <<<no
+          test -s "$avd/config.ini"
+          # The CLI may put its index under XDG_CONFIG_HOME instead of ~/.android.
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-31\n' "$avd" > "$ANDROID_AVD_HOME/upgrade.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx upgrade
       - name: Проверка переноса данных и перезапуска
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH" ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd upgrade -no-snapshot -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          sleep 5
+          kill -0 "$pid" || { tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
           bash gradlew --console=plain :app:assembleDebug
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done' || {
+          for i in {1..100}; do
+            if ! kill -0 "$pid"; then break; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; then break; fi
+            sleep 2
+          done
+          if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" != 1 ]]; then
             tail -50 "$RUNNER_TEMP/emulator.log"
             exit 1
-          }
+          fi
           bash tools/check-android-update.sh
           adb emu kill
 
