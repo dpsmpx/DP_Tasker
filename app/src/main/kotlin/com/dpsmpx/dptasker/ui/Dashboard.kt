@@ -81,12 +81,11 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     var text by rememberSaveable { mutableStateOf(initial) }
+    val save = rememberDraftWriter()
     fun add() {
         if (text.isBlank()) return
         val quick = readQuick(text, initial, defaultDate)
-        text = ""
         val where = listOfNotNull("Добавлено", dueText(context, quick.date, quick.time, LocalDate.now())).joinToString(" · ")
-        Toast.makeText(context.applicationContext, where, Toast.LENGTH_SHORT).show()
         val task = Task(
             id = UUID.randomUUID().toString(),
             title = quick.title,
@@ -97,14 +96,15 @@ fun QuickAddBar(onAdded: () -> Unit = {}, initial: String = "", note: String = "
             reminder = if (quick.time != null) 0 else null,
             urgency = if (quick.urgent) TaskLevel.HIGH else TaskLevel.NONE,
         )
-        persistLater {
+        save({
             val goal = quick.tag?.let { tag -> graph.goals.allGoals().firstOrNull { it.title.contains(tag.replace('_', ' '), ignoreCase = true) } }
-            // Цели с таким словом нет — «#слово» остаётся в названии.
-            val missing = quick.tag != null && goal == null
-            graph.repository.saveTask(if (missing) task.copy(title = "${task.title} #${quick.tag}") else task)
-            if (goal != null) graph.goals.link(GoalLinkEntity(task.id, goal.id))
+            val tagged = if (quick.tag != null && goal == null) task.copy(title = "${task.title} #${quick.tag}") else task
+            graph.repository.saveTask(tagged, goals = goal?.let { listOf(it.id) })
+        }) {
+            text = ""
+            Toast.makeText(context.applicationContext, where, Toast.LENGTH_SHORT).show()
+            onAdded()
         }
-        onAdded()
     }
     // Что распозналось — видно до добавления.
     val due = text.takeIf { it.isNotBlank() }?.let {

@@ -149,6 +149,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
     val ids = own.map { it.id }.toSet()
     val markCount = marks.count { it.taskId in ids }
     val steps = own.filter { !it.permanent && it.repeat == TaskRepeat.None }
+    val writeStep = rememberDraftWriter()
     val progress = if (goal.daily) dailyCount(ids,own,marks,today) else DayCount(steps.count { it.done },steps.size)
     val done = progress.done
     Card(Modifier.fillMaxWidth().clickable(onClick = onToggle)) {
@@ -174,8 +175,8 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
             if (goal.target > 0) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${goal.progress} из ${goal.target}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress - 1)) } }, enabled = goal.progress > 0) { Text("−1") }
-                    FilledTonalButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress + 1)) } }) { Text("+1") }
+                    TextButton(onClick = { persistLater { graph.goals.adjustProgress(goal.id, -1) } }, enabled = goal.progress > 0) { Text("−1") }
+                    FilledTonalButton(onClick = { persistLater { graph.goals.adjustProgress(goal.id, 1) } }) { Text("+1") }
                 }
             }
             Text(when {
@@ -192,7 +193,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                 for (task in own.filterNot { it.archived }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val met = goal.daily && marks.any { it.taskId == task.id && it.onDay(today) }
-                        Checkbox(checked = met || task.done, enabled = !goal.daily || (!met && !task.done && (task.date == null || task.date!! <= today)), onCheckedChange = {
+                        Checkbox(checked = met || task.done, enabled = !goal.daily || (!met && task.participatesOn(today)), onCheckedChange = {
                             if (task.done) persistLater { graph.repository.reopenTask(task.id) }
                             else markDone(context,scope,snackbar,task)
                         })
@@ -212,10 +213,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                             if (step.isNotBlank()) {
                                 val quick = QuickAdd.parse(step, LocalDate.now(), LocalTime.now())
                                 val task = Task(id = UUID.randomUUID().toString(), title = quick.title, date = quick.date, time = quick.time, reminder = if (quick.time != null) 0 else null)
-                                step = ""
-                                persistLater {
-                                    graph.repository.saveTask(task, goals = listOf(goal.id))
-                                }
+                                writeStep({ graph.repository.saveTask(task, goals = listOf(goal.id)) }) { step = "" }
                             }
                         }) { Icon(AppIcons.Add, contentDescription = "Добавить шаг") }
                     },
@@ -272,6 +270,7 @@ private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
     var progress by rememberSaveable { mutableStateOf((goal?.progress ?: 0).toString()) }
     var target by rememberSaveable { mutableStateOf(goal?.target?.takeIf { it > 0 }?.toString().orEmpty()) }
     var error by rememberSaveable { mutableStateOf(false) }
+    val write = rememberDraftWriter()
     FormPage(if (goal == null) "Новая цель" else "Изменить цель", onDismiss, {
         val daily = mode == 0
         val quantity = if (mode == 2) target.toIntOrNull() ?: 0 else 0
@@ -285,8 +284,15 @@ private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
                 goal?.createdAt ?: System.currentTimeMillis(),
                 quantity, value ?: 0, daily,
             )
-            persistLater { graph.goals.save(saved) }
-            onDismiss()
+            write({
+                if (goal == null) graph.goals.save(saved)
+                else {
+                    val changed = saved.progress.takeIf { it != goal.progress }
+                    check(graph.goals.edit(saved.id, saved.title, saved.deadline, saved.target, saved.daily, changed) == 1) {
+                        "Цель удалена. Откройте список заново."
+                    }
+                }
+            }, onDismiss)
         }
     }) {
         OutlinedTextField(text,{ text=it }, label={Text("Название")}, modifier=Modifier.fillMaxWidth())

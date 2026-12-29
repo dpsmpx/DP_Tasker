@@ -110,7 +110,11 @@ internal fun OptionRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
         }
-        Icon(if (expanded) AppIcons.ExpandMore else AppIcons.ExpandRight, null, tint = MaterialTheme.colorScheme.outline)
+        Icon(
+            if (expanded) AppIcons.ExpandMore else AppIcons.ExpandRight,
+            null,
+            tint = MaterialTheme.colorScheme.outline,
+        )
     }
 }
 
@@ -412,7 +416,10 @@ internal fun RuleEditor(
             SwitchRow("Обязательно", rule.required) { update(rule.copy(required = it)) }
             OptionRow(
                 "После задачи",
-                tasks.find { it.id == rule.after }?.title ?: "Без зависимости",
+                if (rule.after == null) "Без зависимости"
+                else
+                    tasks.find { it.id == rule.after }?.let { if (it.done) "${it.title} · выполнено" else it.title }
+                        ?: "Задача недоступна. Выберите другую или снимите зависимость.",
             ) {
                 choose = true
             }
@@ -436,7 +443,7 @@ internal fun RuleEditor(
                 update(rule.copy(after = null))
                 choose = false
             }
-            for (t in tasks) OptionRow(t.title) {
+            for (t in tasks.filterNot { it.done }) OptionRow(t.title) {
                 update(rule.copy(after = t.id))
                 choose = false
             }

@@ -23,8 +23,7 @@ class Scheduler(private val context: Context) {
     )
 
     /** Тихое напоминание постоянной задачи (D-033): не точное — пара минут ничего не меняет. */
-    fun setTaskNudge(taskId: String, at: Long) =
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, nudgeIntent(taskId))
+    fun setTaskNudge(taskId: String, at: Long) = setAlarm(at, nudgeIntent(taskId), false)
 
     fun cancelTaskNudge(taskId: String) = alarmManager.cancel(nudgeIntent(taskId))
 
@@ -46,11 +45,22 @@ class Scheduler(private val context: Context) {
             .setData("dptasker://morning".toUri()),
     )
 
-    private fun setExact(at: Long, operation: PendingIntent) {
-        if (canScheduleExact()) {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
-        } else {
+    private fun setExact(at: Long, operation: PendingIntent) = setAlarm(at, operation, true)
+
+    private fun setAlarm(at: Long, operation: PendingIntent, exact: Boolean) {
+        try {
+            if (exact && canScheduleExact()) {
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
+                    return
+                } catch (_: SecurityException) {
+                    // The user can revoke exact-alarm access between the check and the call.
+                }
+            }
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
+        } catch (_: IllegalStateException) {
+            // The repository retains the planned time and retries on reschedule.
+            android.util.Log.w("DP_Tasker", "System alarm limit reached")
         }
     }
 

@@ -84,8 +84,8 @@ fun AppRoot() {
     val graph = TaskerApp.graph(LocalContext.current)
     val today = rememberToday()
     androidx.compose.runtime.LaunchedEffect(today) { graph.repository.updateDay(today) }
-    val start = remember { graph.settings.state.value.run { Screen.valueOf(order.first { it !in hidden }) } }
     val prefs by graph.settings.state.collectAsStateWithLifecycle()
+    val start = Screen.valueOf(prefs.order.first { it !in prefs.hidden })
     var screen by rememberSaveable { mutableStateOf(start) }
     var todayMode by rememberSaveable { mutableStateOf(0) }
     BackHandler(enabled = screen != start) { screen = start }
@@ -150,7 +150,7 @@ private fun SettingsScreen() {
     val context = LocalContext.current.applicationContext
     val graph = TaskerApp.graph(context)
     val advanced = rememberTasksAdvanced()
-    val calendarSetup = rememberTaskCalendarSetup()
+    val calendarSetup = rememberTaskCalendarSetup(forceChoose = true)
 
     fun report(ok: Boolean) {
         val text = if (ok) R.string.done else R.string.file_failed
@@ -160,8 +160,12 @@ private fun SettingsScreen() {
         if (uri != null) persistLater {
             report(
                 runCatching {
-                    val text = TaskBackupFormat.encode(graph.repository.exportAll(), Instant.now())
-                    context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
+                    val snapshot = graph.repository.exportAll()
+                    TaskBackupFormat.writeVerified(
+                        snapshot, Instant.now(),
+                        { checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) },
+                        { checkNotNull(context.contentResolver.openInputStream(uri)) },
+                    )
                 }.isSuccess,
             )
         }
@@ -170,18 +174,7 @@ private fun SettingsScreen() {
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) persistLater {
             runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)!!.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    while (out.size() <= TaskBackupFormat.MAX_BYTES) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        out.write(buffer, 0, count)
-                    }
-                    out.toByteArray()
-                }
-                require(bytes.size <= TaskBackupFormat.MAX_BYTES)
-                TaskBackupFormat.decode(bytes.decodeToString(throwOnInvalidSequence = true))
+                context.contentResolver.openInputStream(uri)!!.use { TaskBackupFormat.read(it) }
             }.onSuccess { data -> context.mainExecutor.execute { incoming = data } }
                 .onFailure { report(false) }
         }
@@ -191,17 +184,40 @@ private fun SettingsScreen() {
             onDismissRequest = { incoming = null },
             title = { Text("Импорт DP Tasker") },
             text = {
-                Text("Задач · ${data.tasks.size}, отметок · ${data.marks.size}, целей · ${data.goals.size}, показателей · ${data.meters.size}.\n\nЗаписи с совпадающими ID будут обновлены. Остальные останутся." +
+                val goalLinks by remember { graph.goals.links() }.collectAsStateWithLifecycle(null)
+                val meterLinks by remember { graph.goals.meterLinks() }.collectAsStateWithLifecycle(null)
+                val changes = remember(data, goalLinks, meterLinks) {
+                    val goals = goalLinks?.mapTo(hashSetOf()) { it.taskId to it.goalId }
+                    val meters = meterLinks?.mapTo(hashSetOf()) { it.taskId to it.meterId }
+                    if (goals == null || meters == null) "Проверка связей…"
+                    else {
+                        val addedGoals = data.goalLinks.distinct().count { (it.taskId to it.goalId) !in goals }
+                        val addedMeters = data.meters.sumOf { m -> m.taskIds.distinct().count { (it to m.id) !in meters } }
+                        "Новые связи с целями · $addedGoals, с показателями · $addedMeters. Текущие связи сохранятся."
+                    }
+                }
+                val badHour = data.settings["digestHour"]?.let { value ->
+                    value.toIntOrNull()?.let { com.dpsmpx.dptasker.platform.validDigestHour(it) } != true
+                } == true
+                Text("Задач · ${data.tasks.size}, отметок · ${data.marks.size}, целей · ${data.goals.size}, показателей · ${data.meters.size}.\n\nЗаписи с совпадающими ID будут обновлены. Остальные останутся. \n\n$changes\n\nСобытия календаря не изменятся. Чтобы продолжить запись, включите её у нужных задач." +
+                    (if (badHour) " Некорректный час сводки пропустим." else "") +
                     (if (data.settings.isEmpty()) "" else " Настройки будут восстановлены из файла.") +
-                    (if (data.schedule == null) "" else " План дня будет заменён."))
+                    (if (data.schedule == null) "" else " План дня будет заменён."), Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = { TextButton(onClick = {
                 incoming = null
                 persistLater {
-                    report(runCatching {
+                    try {
                         graph.repository.importAll(data)
                         graph.repository.scheduleMorningDigest()
-                    }.isSuccess)
+                        report(true)
+                    } catch (e: IllegalStateException) {
+                        context.mainExecutor.execute {
+                            Toast.makeText(context, e.message ?: context.getString(R.string.file_failed), Toast.LENGTH_LONG).show()
+                        }
+                    } catch (_: Exception) {
+                        report(false)
+                    }
                 }
             }) { Text("Импортировать") } },
             dismissButton = { TextButton(onClick = { incoming = null }) { Text("Отмена") } },
@@ -263,6 +279,9 @@ private fun SettingsScreen() {
         Choice("Плотность списка", listOf("Компактная", "Обычная", "Просторная"), prefs.density) { i -> graph.settings.update { it.copy(density = i) } }
         }
         if (section == 3) {
+        SwitchRow("Заметки в уведомлениях", prefs.notificationNotes, "Текст заметки будет виден в уведомлениях на телефоне") { on ->
+            graph.settings.update { it.copy(notificationNotes = on) }
+        }
         val hours = listOf(0, 7, 8, 9, 10)
         Choice("Утренняя сводка", listOf("Выкл", "7:00", "8:00", "9:00", "10:00"), hours.indexOf(prefs.digestHour)) { i ->
             graph.settings.update { it.copy(digestHour = hours[i]) }
@@ -283,18 +302,26 @@ private fun SettingsScreen() {
         SwitchRow(stringResource(R.string.tasks_advanced), advanced, stringResource(R.string.tasks_advanced_text)) { on ->
             graph.settings.update { it.copy(advanced = on) }
         }
+        SwitchRow("Заметки в календаре", prefs.calendarNotes, "Заметку увидят участники общего календаря. Изменение действует при следующей записи события.") { on ->
+            graph.settings.update { it.copy(calendarNotes = on) }
+        }
         Item(R.string.tasks_calendar) {
-            graph.settings.update { it.copy(taskCalendar = null) }
             calendarSetup {}
         }
         }
         if (section == 5) {
+        Text("Копии содержат задачи, заметки и историю в открытом JSON. Выберите личную папку, доступную только вам.", Modifier.padding(16.dp))
         Item(R.string.export_tasks) { export.launch(TaskBackupFormat.fileName(LocalDate.now())) }
         Item(R.string.import_tasks) { import.launch(arrayOf("*/*")) }
         ListItem(
             headlineContent = { Text("Автокопия в папку") },
             supportingContent = {
                 val saved = backup.savedAt
+                val destination = backup.folder?.let { value ->
+                    val uri = android.net.Uri.parse(value)
+                    val path = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                    listOfNotNull(uri.authority, path).joinToString(" · ")
+                }
                 Text(
                     when {
                         backup.folder == null -> "Выключена. Копия за каждый день, хранятся 7 последних"
@@ -302,7 +329,7 @@ private fun SettingsScreen() {
                         saved == null -> "Включена, копий пока нет"
                         else -> "Последняя копия: " + DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale.forLanguageTag("ru"))
                             .format(Instant.ofEpochMilli(saved).atZone(ZoneId.systemDefault()))
-                    },
+                    } + destination?.let { "\n$it" }.orEmpty(),
                 )
             },
             trailingContent = {
@@ -314,6 +341,7 @@ private fun SettingsScreen() {
         if (backup.folder != null) TextButton(onClick = {
             persistLater { report(graph.autoBackup.run() == true) }
         }) { Text("Создать копию сейчас") }
+        TimerRecovery()
         PydroidImport()
         }
     }

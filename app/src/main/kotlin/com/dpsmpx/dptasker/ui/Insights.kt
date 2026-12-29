@@ -87,7 +87,7 @@ fun GoalsStrip(tasks: List<Task>) {
                         LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                     }
                     if (goal.target > 0) {
-                        TextButton(onClick = { persistLater { dao.save(goal.copy(progress = goal.progress + 1)) } }) { Text("+1") }
+                        TextButton(onClick = { persistLater { dao.adjustProgress(goal.id, 1) } }) { Text("+1") }
                     }
                 }
             }
@@ -154,6 +154,7 @@ fun SundayReview(tasks: List<Task>, today: LocalDate) {
     if (today.dayOfWeek != DayOfWeek.SUNDAY || stale.isEmpty()) return
     TextButton(onClick = { open = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Воскресный обзор: разобрать ${stale.size}") }
     if (!open) return
+    val write = rememberDraftWriter()
     AlertDialog(
         onDismissRequest = { open = false },
         title = { Text("Наметить неделю") },
@@ -162,9 +163,9 @@ fun SundayReview(tasks: List<Task>, today: LocalDate) {
                 items(stale, key = { it.id }) { task ->
                     Text(task.title)
                     Row {
-                        TextButton(onClick = { persistLater { repository.saveTask(task.copy(date = today.plusDays(1))) } }) { Text("Пн") }
-                        TextButton(onClick = { persistLater { repository.saveTask(task.copy(date = today.plusDays(7))) } }) { Text("Через неделю") }
-                        TextButton(onClick = { persistLater { TaskerApp.undoDelete.value = repository.deleteTaskUndoable(task.id) } }) { Text("Удалить") }
+                        TextButton(onClick = { persistLater { repository.moveTask(task.id, task.date, today.plusDays(1)) } }) { Text("Пн") }
+                        TextButton(onClick = { persistLater { repository.moveTask(task.id, task.date, today.plusDays(7)) } }) { Text("Через неделю") }
+                        TextButton(onClick = { write({ TaskerApp.undoDelete.value = checkNotNull(repository.deleteTaskUndoable(task.id)) { DELETE_BLOCKED } }) {} }) { Text("Удалить") }
                     }
                 }
             }

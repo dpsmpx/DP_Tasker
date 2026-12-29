@@ -100,6 +100,8 @@ data class Task(
     val nudged: Long? = null,
     val archived: Boolean = false,
     val plan: PlanRule? = null,
+    val completionId: String? = null,
+    val revision: String = "",
 ) {
     companion object {
         const val MAX_TITLE = 300
@@ -226,37 +228,62 @@ object Snooze {
 
 /** Подзадачи, сортировка и поиск (D-033). */
 object TaskTree {
-    /** Глубже не бывает; защита от петли в повреждённых данных. */
+    /** Ограничение для новых веток. Импортированные ветки доступны на любой глубине. */
     const val MAX_DEPTH = 16
 
-    /**
-     * Деревом: верхние — по [order], под каждой — её подзадачи тем же порядком.
-     * Свёрнутые ([collapsed]) — без подзадач. Подзадача, чьей родительской нет в
-     * списке, — наверх. Возвращает задачу и глубину.
-     */
+    fun canAddChild(tasks: List<Task>, parentId: String): Boolean {
+        val byId = tasks.associateBy { it.id }
+        var id = parentId
+        val path = mutableSetOf<String>()
+        while (path.add(id) && path.size <= MAX_DEPTH) {
+            val parent = byId[id] ?: return false
+            id = parent.parentId ?: return true
+        }
+        return false
+    }
+
+    /** Iterative preorder. Hidden descendants are visited too so they cannot reappear as roots. */
     fun flatten(tasks: List<Task>, collapsed: Set<String>, order: Comparator<Task>): List<Pair<Task, Int>> {
-        val ids = tasks.map { it.id }.toSet()
-        val children = tasks.filter { it.parentId != null && it.parentId in ids }.groupBy { it.parentId }
+        val byId = tasks.associateBy { it.id }
+        val children = tasks.groupBy { it.parentId }
         val out = mutableListOf<Pair<Task, Int>>()
         val seen = mutableSetOf<String>()
-        fun add(task: Task, depth: Int) {
-            if (!seen.add(task.id) || depth > MAX_DEPTH) return
-            out += task to depth
-            if (task.id !in collapsed) children[task.id].orEmpty().sortedWith(order).forEach { add(it, depth + 1) }
+        val pending = ArrayDeque<Pair<Task, Int>>()
+        fun visit(root: Task) {
+            pending.addLast(root to 0)
+            while (pending.isNotEmpty()) {
+                val (task, depth) = pending.removeLast()
+                if (!seen.add(task.id)) continue
+                if (depth >= 0) out += task to depth
+                val childDepth = if (depth < 0 || task.id in collapsed) -1 else depth + 1
+                for (child in children[task.id].orEmpty().sortedWith(order).asReversed()) {
+                    pending.addLast(child to childDepth)
+                }
+            }
         }
-        tasks.filter { it.parentId == null || it.parentId !in ids }.sortedWith(order).forEach { add(it, 0) }
+        tasks.filter { it.parentId !in byId }.sortedWith(order).forEach(::visit)
+        // Recover a disconnected cycle by choosing one of its members as a visible root.
+        for (task in tasks) {
+            if (task.id in seen) continue
+            var root = task
+            val path = mutableSetOf<String>()
+            while (path.add(root.id)) root = byId[root.parentId] ?: break
+            visit(root)
+        }
         return out
     }
 
-    /** Все подзадачи [id] на любой глубине. */
+    /** Все подзадачи, включая глубокие импортированные цепочки. Корень не включаем. */
     fun descendants(tasks: List<Task>, id: String): Set<String> {
         val children = tasks.groupBy { it.parentId }
         val out = mutableSetOf<String>()
-        fun walk(parent: String, depth: Int) {
-            if (depth > MAX_DEPTH) return
-            for (child in children[parent].orEmpty()) if (out.add(child.id)) walk(child.id, depth + 1)
+        val pending = ArrayDeque<String>()
+        pending.addLast(id)
+        while (pending.isNotEmpty()) {
+            for (child in children[pending.removeLast()].orEmpty()) {
+                if (child.id != id && out.add(child.id)) pending.addLast(child.id)
+            }
         }
-        walk(id, 0)
         return out
     }
 

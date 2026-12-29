@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import androidx.core.net.toUri
+import com.dpsmpx.dptasker.TaskerApp
 import com.dpsmpx.dptasker.MainActivity
 import com.dpsmpx.dptasker.R
 import com.dpsmpx.dptasker.model.Task
@@ -27,6 +28,31 @@ class Notifier(private val context: Context) {
         )
     }
 
+    fun lockedReminder() = show(
+        ID_TASK,
+        privateContent(CHANNEL_TASK_REMINDERS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("DP Tasker")
+            .setContentText("Напоминание о задаче. Разблокируйте устройство для просмотра.")
+            .setOnlyAlertOnce(true)
+            .build(),
+        tag = "locked",
+    )
+
+    fun clearLockedReminder() = manager.cancel("locked", ID_TASK)
+
+    private fun privateContent(channel: String): Notification.Builder {
+        val public = Notification.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("DP Tasker")
+            .setContentText("Откройте приложение, чтобы посмотреть задачи")
+            .setContentIntent(openApp())
+            .build()
+        return Notification.Builder(context, channel)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+    }
+
     /** Утром: сколько на сегодня и сколько просрочено, список коротких названий. */
     fun morningDigest(today: List<Task>, overdue: List<Task>) {
         val lines = buildList {
@@ -36,7 +62,7 @@ class Notifier(private val context: Context) {
         if (lines.isEmpty()) return
         show(
             ID_MORNING,
-            Notification.Builder(context, CHANNEL_MORNING)
+            privateContent(CHANNEL_MORNING)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(text(R.string.morning_title))
                 .setContentText(lines.first())
@@ -54,17 +80,19 @@ class Notifier(private val context: Context) {
             task.date?.let { TimeText.date(context, it) },
             task.time?.let { TimeText.time(context, it.hour, it.minute) },
         ).joinToString(", ")
+        val note = if (TaskerApp.graph(context).settings.state.value.notificationNotes)
+            task.note.lineSequence().firstOrNull().orEmpty() else ""
         show(
             ID_TASK,
-            Notification.Builder(context, CHANNEL_TASK_REMINDERS)
+            privateContent(CHANNEL_TASK_REMINDERS)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(task.title)
-                .setContentText(listOf(due, task.note.lineSequence().firstOrNull().orEmpty()).filter { it.isNotBlank() }.joinToString(" · "))
+                .setContentText(listOf(due, note).filter { it.isNotBlank() }.joinToString(" · "))
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setContentIntent(openApp())
-                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task.id)))
-                .addAction(action(text(R.string.notif_snooze_hour), broadcast(TaskReceiver.ACTION_SNOOZE_HOUR, task.id)))
-                .addAction(action(text(R.string.notif_snooze_tomorrow), broadcast(TaskReceiver.ACTION_SNOOZE_TOMORROW, task.id)))
+                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task)))
+                .addAction(action(text(R.string.notif_snooze_hour), broadcast(TaskReceiver.ACTION_SNOOZE_HOUR, task)))
+                .addAction(action(text(R.string.notif_snooze_tomorrow), broadcast(TaskReceiver.ACTION_SNOOZE_TOMORROW, task)))
                 .setAutoCancel(true)
                 .build(),
             tag = "task:${task.id}",
@@ -82,12 +110,12 @@ class Notifier(private val context: Context) {
         ).joinToString(" · ")
         show(
             ID_TASK,
-            Notification.Builder(context, CHANNEL_TASK_NUDGES)
+            privateContent(CHANNEL_TASK_NUDGES)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(task.title)
                 .setContentText(text)
                 .setContentIntent(openApp())
-                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task.id)))
+                .addAction(action(text(R.string.tasks_done), broadcast(TaskReceiver.ACTION_DONE, task)))
                 .setAutoCancel(true)
                 .build(),
             tag = "task:${task.id}",
@@ -99,8 +127,9 @@ class Notifier(private val context: Context) {
         val intent = Intent(context, TaskReceiver::class.java).setAction(TaskReceiver.ACTION_UNDO).setData("dptasker://undo/$markId".toUri())
             .putExtra(TaskReceiver.EXTRA_ID, task.id).putExtra(TaskReceiver.EXTRA_MARK, markId)
         task.date?.let { intent.putExtra(TaskReceiver.EXTRA_DAY, it.toEpochDay()) }
+        task.eventId?.let { intent.putExtra(TaskReceiver.EXTRA_EVENT, it) }
         val undo = PendingIntent.getBroadcast(context, markId.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(context, CHANNEL_TASK_NUDGES)
+        val notification = privateContent(CHANNEL_TASK_NUDGES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Сделано: ${task.title}")
             .setTimeoutAfter(60_000)
@@ -111,7 +140,7 @@ class Notifier(private val context: Context) {
     }
 
     fun testReminder() {
-        val notification = Notification.Builder(context, CHANNEL_TASK_REMINDERS)
+        val notification = privateContent(CHANNEL_TASK_REMINDERS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Напоминания работают")
             .setAutoCancel(true)
@@ -128,14 +157,16 @@ class Notifier(private val context: Context) {
     private fun action(title: String, intent: PendingIntent): Notification.Action =
         Notification.Action.Builder(null as Icon?, title, intent).build()
 
-    private fun broadcast(action: String, id: String): PendingIntent = PendingIntent.getBroadcast(
-        context,
-        action.hashCode() xor id.hashCode(),
-        Intent(context, TaskReceiver::class.java).setAction(action).setData("dptasker://done/$id".toUri()).putExtra(TaskReceiver.EXTRA_ID, id).apply {
-            if (action == TaskReceiver.ACTION_DONE) putExtra(TaskReceiver.EXTRA_COMPLETION, java.util.UUID.randomUUID().toString())
-        },
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    private fun broadcast(action: String, task: Task): PendingIntent {
+        // Unique identity avoids replacing old extras via FLAG_UPDATE_CURRENT.
+        val token = java.util.UUID.randomUUID().toString()
+        val intent = Intent(context, TaskReceiver::class.java)
+            .setAction(action)
+            .setData("dptasker://action/$token".toUri())
+            .forTask(task)
+        if (action == TaskReceiver.ACTION_DONE) intent.putExtra(TaskReceiver.EXTRA_COMPLETION, token)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 

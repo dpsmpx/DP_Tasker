@@ -59,6 +59,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dpsmpx.dptasker.R
 import com.dpsmpx.dptasker.TaskerApp
 import com.dpsmpx.dptasker.model.Task
+import com.dpsmpx.dptasker.model.day
+import com.dpsmpx.dptasker.model.imported
+import com.dpsmpx.dptasker.model.historyStats
+import androidx.compose.foundation.lazy.LazyColumn
 import com.dpsmpx.dptasker.model.TaskHistory
 import com.dpsmpx.dptasker.model.TaskLevel
 import com.dpsmpx.dptasker.model.TaskMark
@@ -183,6 +187,8 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     val parent = (task?.parentId ?: parentId)?.let { id -> all.firstOrNull { it.id == id } }
     val subtasks = task?.let { current -> all.filter { it.parentId == current.id } }.orEmpty()
 
+    val write = rememberDraftWriter()
+
     fun save() {
         val base = task ?: Task(UUID.randomUUID().toString(), "", createdAt = System.currentTimeMillis(), parentId = parentId)
         val nudgeChanged = base.remindLate != remindLate || base.remindAfterDays != remindAfterDays || base.permanent != isPermanent
@@ -204,10 +210,9 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             nudged = if (nudgeChanged) null else base.nudged,
             done = if (isPermanent) false else base.done,
         )
-        onDismiss()
         val gs = goalIds
         val ms = meterIds
-        persistLater { repository.saveTask(saved, gs, ms) }
+        write({ repository.saveTask(saved, gs, ms, expected = task) }, onDismiss)
     }
 
     var askDiscard by remember { mutableStateOf(false) }
@@ -370,7 +375,11 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
                                 modifier = Modifier.fillMaxWidth().clickable { openSubtask = sub }.padding(vertical = 8.dp),
                             )
                         }
-                        if (advanced) TextButton(onClick = { addingSubtask = true }) { Text(stringResource(R.string.tasks_add_subtask)) }
+                        if (advanced && TaskTree.canAddChild(all, task.id)) {
+                            TextButton(onClick = { addingSubtask = true }) { Text(stringResource(R.string.tasks_add_subtask)) }
+                        } else if (advanced) {
+                            Text("Достигнута максимальная глубина подзадач.")
+                        }
                         if (advanced || subtasks.isNotEmpty()) HorizontalDivider()
                         TaskHistoryBlock(task)
                         HorizontalDivider()
@@ -379,8 +388,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             if (task != null && timerSession?.taskId == task.id)
                 Text("Перед архивированием завершите или сбросьте таймер.")
             else if (task != null) TextButton(onClick = {
-                onDismiss()
-                persistLater { repository.archive(task.id, true) }
+                write({ repository.archive(task.id, true) }, onDismiss)
             }) { Text("Переместить в архив") }
         }
         "links" -> LinkEditor(goals, meters, chosenGoals, chosenMeters, { page="" }) { gs, ms ->
@@ -388,7 +396,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             meterIds = ms
             page=""
         }
-        "plan" -> RuleEditor(plan, all.filter { it.id != task?.id && !it.done }, { page="" }) {
+        "plan" -> RuleEditor(plan, all.filter { it.id != task?.id }, { page="" }) {
             planText = it?.encode()
             page=""
         }
@@ -433,8 +441,9 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    onDismiss()
-                    persistLater { TaskerApp.undoDelete.value = repository.deleteTaskUndoable(task.id) }
+                    write({
+                        TaskerApp.undoDelete.value = checkNotNull(repository.deleteTaskUndoable(task.id)) { DELETE_BLOCKED }
+                    }, onDismiss)
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
@@ -453,8 +462,8 @@ private fun TaskHistoryBlock(task: Task) {
     val context = LocalContext.current
     val repository = TaskerApp.graph(context).repository
     val all by repository.marks.collectAsStateWithLifecycle(emptyList())
-    val marks = all.filter { it.taskId == task.id }.sortedBy { it.at }
-    val stats = TaskHistory.stats(marks.map { it.at })
+    val marks = remember(all, task.id) { all.filter { it.taskId == task.id }.sortedBy { it.at } }
+    val stats = remember(marks) { historyStats(marks) }
     val now = rememberNowMillis(60_000L)
     var showAll by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
@@ -468,19 +477,24 @@ private fun TaskHistoryBlock(task: Task) {
             stats.average?.let { avg ->
                 stringResource(R.string.tasks_usually_range, elapsedText(context, avg), elapsedText(context, stats.shortest ?: avg), elapsedText(context, stats.longest ?: avg))
             },
-            if (last == null) stringResource(R.string.tasks_never_done) else stringResource(R.string.tasks_ago, elapsedText(context, now - last)),
+            if (marks.isEmpty()) stringResource(R.string.tasks_never_done) else last?.let { stringResource(R.string.tasks_ago, elapsedText(context, now - it)) },
         ).joinToString(" · "),
         style = MaterialTheme.typography.bodyMedium,
         color = if (TaskHistory.late(stats, now)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    val newest = marks.reversed()
-    val shown = if (showAll) newest else newest.take(HISTORY_ROWS)
-    for (mark in shown) {
-        val index = marks.indexOf(mark)
-        val gap = if (index > 0) mark.at - marks[index - 1].at else null
+    val dailyCounts = remember(marks) { marks.filter { it.imported }.groupingBy { it.day() }.eachCount() }
+    fun dateLabel(mark: TaskMark): String =
+        if (mark.imported) mark.day().format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.forLanguageTag("ru")))
+        else DateUtils.formatDateTime(context, mark.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_ABBREV_MONTH)
+
+    @Composable
+    fun HistoryRow(position: Int) {
+        val index = marks.lastIndex - position
+        val mark = marks[index]
+        val gap = if (!mark.imported && index > 0 && !marks[index - 1].imported) mark.at - marks[index - 1].at else null
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f).clickable { editingMark = mark.id }) {
-                Text(DateUtils.formatDateTime(context, mark.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_ABBREV_MONTH))
+            Column(Modifier.weight(1f).clickable(enabled = !mark.imported || mark.seconds != null) { editingMark = mark.id }) {
+                Text(dateLabel(mark))
                 mark.seconds?.let { seconds ->
                     val label = if (mark.id.startsWith("pyd-")) "Сумма за день" else "Длительность"
                     Text("$label · " + "%02d:%02d:%02d".format(seconds/3600, seconds/60%60, seconds%60),
@@ -491,21 +505,39 @@ private fun TaskHistoryBlock(task: Task) {
             IconButton(onClick = { deleting = mark }) { Icon(AppIcons.Delete, contentDescription = stringResource(R.string.tasks_delete_mark)) }
         }
     }
-    if (newest.size > shown.size) TextButton(onClick = { showAll = true }) { Text(stringResource(R.string.tasks_more, newest.size - shown.size)) }
+    repeat(minOf(marks.size, HISTORY_ROWS)) { HistoryRow(it) }
+    if (marks.size > HISTORY_ROWS) {
+        TextButton(onClick = { showAll = true }) { Text(stringResource(R.string.tasks_more, marks.size - HISTORY_ROWS)) }
+    }
+    if (showAll) {
+        Dialog(onDismissRequest = { showAll = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+                    TextButton(onClick = { showAll = false }) { Text("‹  История · ${marks.size}") }
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(marks.size, key = { marks[marks.lastIndex - it].id }) { HistoryRow(it) }
+                    }
+                }
+            }
+        }
+    }
     TextButton(onClick = { adding = true }) { Text(stringResource(R.string.tasks_add_mark)) }
     if (adding) MarkEditor(task, null) { adding = false }
     marks.find { it.id == editingMark }?.let { mark ->
         MarkEditor(task, mark) { editingMark = null }
     }
+    val writeMark = rememberDraftWriter()
     deleting?.let { mark ->
+        val protected = mark.imported && mark.seconds != null && (dailyCounts[mark.day()] ?: 0) > 1
+        val reason = "Здесь хранится время за весь день. Сначала измените сумму или удалите отметку без времени."
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.tasks_delete_mark)) },
-            text = { Text(DateUtils.formatDateTime(context, mark.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR)) },
+            text = { Text(if (protected) reason else dateLabel(mark)) },
             confirmButton = {
-                TextButton(onClick = {
+                if (!protected) TextButton(onClick = {
                     deleting = null
-                    persistLater { repository.deleteMark(mark.id) }
+                    writeMark({ check(repository.deleteMark(mark.id)) { reason } }) {}
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
@@ -521,14 +553,14 @@ private const val HISTORY_ROWS = 10
  * календаря, потом — выбор календаря, если он ещё не выбран. Всё есть — сразу [then].
  */
 @Composable
-fun rememberTaskCalendarSetup(): (then: () -> Unit) -> Unit {
+fun rememberTaskCalendarSetup(forceChoose: Boolean = false): (then: () -> Unit) -> Unit {
     val context = LocalContext.current
     val store = TaskerApp.graph(context).settings
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     var choosing by remember { mutableStateOf(false) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (TaskCalendar.granted(context)) {
-            if (store.state.value.taskCalendar == null) choosing = true else pending?.invoke().also { pending = null }
+            if (forceChoose || store.state.value.taskCalendar == null) choosing = true else pending?.invoke().also { pending = null }
         } else {
             pending = null
         }
@@ -550,7 +582,7 @@ fun rememberTaskCalendarSetup(): (then: () -> Unit) -> Unit {
         pending = then
         when {
             !TaskCalendar.granted(context) -> permissions.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-            store.state.value.taskCalendar == null -> choosing = true
+            forceChoose || store.state.value.taskCalendar == null -> choosing = true
             else -> {
                 pending = null
                 then()

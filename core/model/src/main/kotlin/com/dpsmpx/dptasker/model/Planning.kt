@@ -62,7 +62,14 @@ data class PlanRule(
 
 internal fun Map<*, *>.number(key: String) = Math.toIntExact(this[key] as Long)
 
-data class Block(val id: String, val start: Int, val end: Int, val locked: Boolean = false) {
+data class Block @JvmOverloads constructor(
+    val id: String,
+    val start: Int,
+    val end: Int,
+    val locked: Boolean = false,
+    /** Local start before clipping to the new day. A carried block expires at its original end. */
+    val carriedFrom: LocalDateTime? = null,
+) {
     init {
         require(start in 0..2879 && end in start + 1..2880)
     }
@@ -90,6 +97,28 @@ data class Schedule(
         require(blocks.zipWithNext().all { (a, b) -> a.end <= b.start })
     }
 
+    /** Preserve identity and exact end of overnight activities when replacing the daily plan. */
+    fun blocksOn(day: LocalDate, minute: Int, doneYesterday: Set<String> = emptySet()): List<Block> {
+        if (date == day) return blocks.filter {
+            it.carriedFrom == null || (it.end > minute && it.id !in doneYesterday)
+        }
+        if (date != day.minusDays(1)) return emptyList()
+        return blocks.filter { it.end > 1440 + minute && it.id !in doneYesterday }.map {
+            it.copy(
+                start = maxOf(0, it.start - 1440),
+                end = it.end - 1440,
+                locked = true,
+                carriedFrom = date.atStartOfDay().plusMinutes(it.start.toLong()),
+            )
+        }
+    }
+
+    fun withoutTasks(ids: Set<String>): Schedule = copy(
+        blocks = blocks.filterNot { it.id in ids },
+        excluded = excluded - ids,
+        exceptions = exceptions - ids,
+    )
+
     fun encode() =
         Json.write(
             mapOf(
@@ -101,6 +130,7 @@ data class Schedule(
                             "start" to it.start,
                             "end" to it.end,
                             "locked" to it.locked,
+                            "carriedFrom" to it.carriedFrom?.toString(),
                         )
                     },
                 "busy" to busy.map { listOf(it.start, it.end) },
@@ -122,6 +152,7 @@ data class Schedule(
                         b.number("start"),
                         b.number("end"),
                         b["locked"] as Boolean,
+                        (b["carriedFrom"] as? String)?.let(LocalDateTime::parse),
                     )
                 }
             val busy =
@@ -177,8 +208,7 @@ fun dailyCount(
     val total =
         tasks.count { t ->
             t.id in linked &&
-                (t.id in done ||
-                    (!t.archived && !t.done && (t.permanent || t.date == null || t.date <= day)))
+                (t.id in done || t.participatesOn(day))
         }
     return DayCount(tasks.count { it.id in done }, total)
 }

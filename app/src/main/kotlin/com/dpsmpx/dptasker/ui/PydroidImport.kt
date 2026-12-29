@@ -27,7 +27,39 @@ internal fun PydroidImport() {
     var busy by remember { mutableStateOf(false) }
     var changes by remember { mutableStateOf<ImportChanges?>(null) }
     var permanent by remember { mutableStateOf(true) }
-    val snapshot = remember { java.io.File(context.filesDir, "before-pydroid.json") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var acceptTotals by remember { mutableStateOf(false) }
+    var includeAmbiguous by remember { mutableStateOf(false) }
+    var withAmbiguous by remember { mutableStateOf<ImportChanges?>(null) }
+    val snapshot = remember { java.io.File(context.noBackupFilesDir, "before-pydroid.json") }
+    val legacy = remember { java.io.File(context.filesDir, "before-pydroid.json") }
+    var hasSnapshot by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        if (!busy) hasSnapshot = withContext(Dispatchers.IO) {
+            if (legacy.isFile && !snapshot.exists()) legacy.renameTo(snapshot)
+            snapshot.isFile || legacy.isFile
+        }
+    }
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Удалить снимок до переноса?") },
+        text = { Text("Задачи и сохранённые вручную копии останутся.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmDelete = false
+                busy = true
+                scope.launch {
+                    try {
+                        val removed = withContext(Dispatchers.IO) {
+                            listOf(snapshot,legacy).all { !it.exists() || it.delete() }
+                        }
+                        message = if (removed) "Снимок удалён." else "Не удалось удалить снимок."
+                    } finally { busy = false }
+                }
+            }) { Text("Удалить") }
+        },
+        dismissButton = { TextButton(onClick = { confirmDelete=false }) { Text("Отмена") } }
+    )
     val saveCopy =
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument(TaskBackupFormat.MIME)
@@ -35,9 +67,12 @@ internal fun PydroidImport() {
             if (uri != null)
                 persistLater {
                     val result = runCatching {
-                        snapshot.inputStream().use { source ->
-                            requireNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-                                .use { source.copyTo(it) }
+                        (if (snapshot.isFile) snapshot else legacy).inputStream().use { source ->
+                            TaskBackupFormat.copyVerified(
+                                source,
+                                { requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) },
+                                { requireNotNull(context.contentResolver.openInputStream(uri)) },
+                            )
                         }
                     }
                     context.mainExecutor.execute {
@@ -62,7 +97,7 @@ internal fun PydroidImport() {
                                     while (true) {
                                         val read = input.read(buffer)
                                         if (read < 0) break
-                                        require(bytes.size() + read <= TaskBackupFormat.MAX_BYTES) {
+                                        require(bytes.size() + read <= Pydroid.MAX_BYTES) {
                                             "Файл больше 4 МБ"
                                         }
                                         bytes.write(buffer, 0, read)
@@ -76,11 +111,17 @@ internal fun PydroidImport() {
                                     ZoneId.systemDefault(),
                                 )
                             }
-                        changes =
-                            withContext(Dispatchers.IO) {
-                                transfer.backup.changesSince(repo.exportAll())
-                            }
+                        val (standard, alternate) = withContext(Dispatchers.IO) {
+                            val current = repo.exportAll()
+                            val normal = transfer.backup.changesSince(current)
+                            normal to if (normal.ambiguous.isEmpty()) null else
+                                transfer.backup.changesSince(current, includeAmbiguous = true)
+                        }
+                        changes = standard
+                        withAmbiguous = alternate
                         permanent = true
+                        acceptTotals = false
+                        includeAmbiguous = false
                         preview = transfer
                     } catch (e: Exception) {
                         message = "Не удалось прочитать файл. ${e.message.orEmpty().take(100)}"
@@ -92,16 +133,21 @@ internal fun PydroidImport() {
     TextButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
         Text("Перенести tasks.json из Pydroid")
     }
-    if (!busy && snapshot.isFile)
-        TextButton(onClick = { saveCopy.launch("before-pydroid.json") }) {
-            Text("Сохранить копию до последнего переноса")
+    if (!busy && hasSnapshot) {
+        Text("Снимок до переноса останется на телефоне до удаления или следующего переноса. При экспорте создаётся читаемый JSON с заметками.", Modifier.padding(horizontal=12.dp), style=MaterialTheme.typography.bodySmall)
+        Row {
+            TextButton(onClick = { saveCopy.launch("before-pydroid.json") }) {
+                Text("Сохранить снимок")
+            }
+            TextButton(onClick = { confirmDelete = true }) { Text("Удалить снимок") }
         }
+    }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (message.isNotEmpty()) Text(message, Modifier.padding(12.dp))
     preview?.let { t ->
-        val delta = changes ?: return@let
+        val delta = (if (includeAmbiguous) withAmbiguous else changes) ?: return@let
         val data = delta.additions
-        val existing = t.backup.tasks.size - data.tasks.size
+        val existing = t.backup.tasks.count { !it.archived } - data.tasks.count { !it.archived }
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text("Проверка переноса") },
@@ -114,7 +160,24 @@ internal fun PydroidImport() {
                         "Время из файла суммируется за день. Уже перенесённые записи с тем же ID пропускаются. Совпало задач · $existing",
                         Modifier.padding(vertical = 12.dp),
                     )
-                    if (delta.empty) Text("Все записи уже перенесены.")
+                    if (delta.ambiguous.isNotEmpty()) {
+                        Text("Совпадения или более старые итоги · ${delta.ambiguous.size}")
+                        delta.ambiguous.take(10).forEach { Text(it) }
+                        SwitchRow("Добавить только недостающие записи в спорных днях",includeAmbiguous) {
+                            includeAmbiguous = it
+                            acceptTotals = false
+                        }
+                        if (!includeAmbiguous) Text("Спорные дни будут пропущены.")
+                    }
+                    if (delta.adjustments.isNotEmpty()) {
+                        Text("Меняются суммы за день · ${delta.adjustments.size}")
+                        delta.adjustments.take(10).forEach { (old, new) ->
+                            Text("${old.day()} · ${old.title} · ${old.seconds ?: 0} → ${new.seconds} с")
+                        }
+                        SwitchRow("Применить суммы из файла вместо текущих, включая ручные правки",acceptTotals) { acceptTotals=it }
+                    }
+                    if (delta.empty) Text(if (delta.ambiguous.isEmpty()) "Все записи уже перенесены." else "Нет новых записей для добавления.")
+                    else Text("Перед переносом будет сохранён снимок на устройстве. Он заменит предыдущий снимок.")
                     if (data.tasks.any { !it.archived }) {
                         SwitchRow("Новые задачи как постоянные", permanent) { permanent = it }
                         if (!permanent) Text("Будут созданы разовые задачи без срока.")
@@ -126,7 +189,7 @@ internal fun PydroidImport() {
             },
             confirmButton = {
                 Button(
-                    enabled = !delta.empty,
+                    enabled = !delta.empty && (delta.adjustments.isEmpty() || acceptTotals),
                     onClick = {
                         preview = null
                         busy = true
@@ -143,13 +206,18 @@ internal fun PydroidImport() {
                                                         else it.copy(permanent = false)
                                                     }
                                             )
-                                    repo.importPydroid(incoming)
+                                    val expected = if (permanent) delta else delta.copy(
+                                        additions = data.copy(tasks = data.tasks.map {
+                                            if (it.archived) it else it.copy(permanent=false)
+                                        })
+                                    )
+                                    repo.importPydroid(incoming, expected)
                                 }
                                 message =
                                     if (result.empty) "Все записи уже перенесены."
                                     else
                                         result.additions.run {
-                                            "Перенос завершён. Задач · ${tasks.size}, отметок · ${marks.size}, целей · ${goals.size}, показателей · ${meters.size}, связей · ${result.links}."
+                                            "Перенос завершён. Задач · ${tasks.size}, отметок · ${marks.size}, целей · ${goals.size}, показателей · ${meters.size}, связей · ${result.links}, исправлено сумм · ${result.adjustments.size}."
                                         }
                             } catch (e: Exception) {
                                 message =

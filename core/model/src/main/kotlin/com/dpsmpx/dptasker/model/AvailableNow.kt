@@ -14,10 +14,13 @@ fun availableNow(
     val complete = done + tasks.filter { it.done }.map { it.id }
     val eligible =
         tasks.filter { !it.archived && it.id !in complete && (it.date == null || it.date <= date) }
-    val locks = plan?.blocks.orEmpty().filter { it.locked && it.id !in complete }
+    val activeIds = eligible.filter { it.plan != null }.mapTo(hashSetOf()) { it.id }
+    val locks = schedule?.blocksOn(date, now).orEmpty().filter { it.locked && it.id in activeIds }
     val fixed =
         eligible.mapNotNull { t ->
-            t.plan?.let { p -> p.fixed?.let { Block(t.id, it, it + p.minutes) } }
+            t.plan
+                ?.takeIf { it.required || t.id !in plan?.excluded.orEmpty() }
+                ?.let { p -> p.fixed?.let { Block(t.id, it, it + p.minutes) } }
         }
     val next = (locks + fixed).filter { it.end > now }.minOfOrNull { it.start } ?: 2880
     val busy = plan?.busy.orEmpty().filter { it.end > now }.minOfOrNull { it.start } ?: 2880

@@ -228,11 +228,19 @@ fun Task.occursOn(day: LocalDate): Boolean {
     return when (val every = repeat) {
         TaskRepeat.None -> day == from
         TaskRepeat.Daily -> true
-        is TaskRepeat.Weekly -> day.dayOfWeek in every.days
+        is TaskRepeat.Weekly -> day.dayOfWeek in every.days.ifEmpty { setOf(from.dayOfWeek) }
         is TaskRepeat.Monthly -> day.dayOfMonth == minOf(every.day, day.lengthOfMonth())
         is TaskRepeat.Yearly -> day.monthValue == every.month && day.dayOfMonth == minOf(every.day, day.lengthOfMonth())
     }
 }
+
+/**
+ * A linked undated or once-overdue task remains active until done. An overdue repeat
+ * counts only on its calendar days. Actual completions are credited separately.
+ */
+fun Task.participatesOn(day: LocalDate): Boolean =
+    !archived && !done && (permanent || date == null ||
+        if (repeat == TaskRepeat.None) date <= day else occursOn(day))
 
 /** Сколько в неделю нужно, чтобы успеть к сроку; null — считать нечего. */
 fun weeklyPace(remaining: Int, daysLeft: Long): Int? =

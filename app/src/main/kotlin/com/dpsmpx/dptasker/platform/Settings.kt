@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 /** Настройки: оформление, главный экран, календарь. */
 data class Prefs(
     val taskCalendar: Long? = null,
+    val calendarNotes: Boolean = false,
+    val notificationNotes: Boolean = false,
     /** Доска, сложность и срочность — выключены по умолчанию (простота). */
     val dayStart: Int = 360,
     val dayEnd: Int = 1380,
@@ -32,18 +34,20 @@ data class Prefs(
 )
 
 class Settings(context: Context) {
-    private val store = context.createDeviceProtectedStorageContext().getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(
         Prefs(
+            calendarNotes = store.getBoolean("calendarNotes", false),
+            notificationNotes = store.getBoolean("notificationNotes", false),
             taskCalendar = if (store.contains("taskCalendar")) store.getLong("taskCalendar", 0L) else null,
-            dayStart = store.getInt("dayStart", 360),
-            dayEnd = store.getInt("dayEnd", 1380),
-            dayGap = store.getInt("dayGap", 0),
+            dayStart = store.getInt("dayStart", 360).coerceIn(0, 1439),
+            dayEnd = store.getInt("dayEnd", 1380).coerceIn(0, 1439),
+            dayGap = store.getInt("dayGap", 0).coerceIn(0, 60),
             advanced = store.getBoolean("advanced", false),
-            digestHour = store.getInt("digestHour", 8),
-            theme = store.getInt("theme", 0),
-            accent = store.getInt("accent", 0),
-            order = store.getString("order", null)?.split(",") ?: Prefs().order,
+            digestHour = store.getInt("digestHour", 8).takeIf(::validDigestHour) ?: 8,
+            theme = store.getInt("theme", 0).coerceIn(0, 2),
+            accent = store.getInt("accent", 0).coerceIn(0, 4),
+            order = store.getString("order", null)?.split(",")?.takeIf { it.size == Prefs().order.size && it.toSet() == Prefs().order.toSet() } ?: Prefs().order,
             focusGoal = store.getString("focusGoal", "").orEmpty(),
             focusMeters = listOfNotNull(store.getString("meter1", null), store.getString("meter2", null)),
             showHeader = store.getBoolean("showHeader", true),
@@ -54,8 +58,8 @@ class Settings(context: Context) {
             showSoon = store.getBoolean("showSoon", true),
             showGoals = store.getBoolean("showGoals", true),
             showReview = store.getBoolean("showReview", true),
-            hidden = store.getString("hidden", null)?.split(",")?.filter { it.isNotEmpty() }?.toSet().orEmpty(),
-            density = store.getInt("density", 1),
+            hidden = store.getString("hidden", null)?.split(",")?.filter { it in Prefs().order && it != "TODAY" }?.toSet().orEmpty(),
+            density = store.getInt("density", 1).coerceIn(0, 2),
         ),
     )
     val state: StateFlow<Prefs> = mutable
@@ -106,21 +110,24 @@ class Settings(context: Context) {
             showSoon = flag("showSoon", p.showSoon),
             showGoals = flag("showGoals", p.showGoals),
             showReview = flag("showReview", p.showReview),
-            theme = number("theme", p.theme),
-            accent = number("accent", p.accent),
-            density = number("density", p.density),
-            digestHour = number("digestHour", p.digestHour),
+            theme = number("theme", p.theme).coerceIn(0, 2),
+            accent = number("accent", p.accent).coerceIn(0, 4),
+            density = number("density", p.density).coerceIn(0, 2),
+            digestHour = number("digestHour", p.digestHour).takeIf(::validDigestHour) ?: p.digestHour,
             order = saved["order"]?.split(",")?.takeIf { it.size == p.order.size && it.toSet() == p.order.toSet() } ?: p.order,
             hidden = saved["hidden"]?.split(",")?.filter { it in p.order && it != "TODAY" }?.toSet() ?: p.hidden,
         )
     }
 
+    @Synchronized
     fun update(change: (Prefs) -> Prefs) {
         val new = change(mutable.value)
         mutable.value = new
         val calendar = new.taskCalendar
         val editor = store.edit()
         if (calendar != null) editor.putLong("taskCalendar", calendar) else editor.remove("taskCalendar")
+        editor.putBoolean("calendarNotes", new.calendarNotes)
+        editor.putBoolean("notificationNotes", new.notificationNotes)
         editor.putString("focusGoal",new.focusGoal)
         editor.putString("meter1",new.focusMeters.getOrNull(0))
         editor.putString("meter2",new.focusMeters.getOrNull(1))
@@ -131,3 +138,5 @@ class Settings(context: Context) {
             .putBoolean("showHeader", new.showHeader).putBoolean("showTimer", new.showTimer).putBoolean("showQuick", new.showQuick).putBoolean("swipe", new.swipe).putBoolean("showRoutine", new.showRoutine).putBoolean("showSoon", new.showSoon).putBoolean("showGoals", new.showGoals).putBoolean("showReview", new.showReview).putString("hidden", new.hidden.joinToString(",")).putInt("density", new.density).apply()
     }
 }
+
+internal fun validDigestHour(hour: Int) = hour == 0 || hour in 7..10

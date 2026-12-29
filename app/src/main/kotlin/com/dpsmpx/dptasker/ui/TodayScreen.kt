@@ -68,7 +68,14 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
     val open = tasks.filter { !it.done }
     val schedule by graph.repository.schedule.collectAsStateWithLifecycle(null)
     val doneToday = remember(marks,today) { marks.filter { it.onDay(today) }.mapTo(hashSetOf()) { it.taskId } }
-    val (due, blocks) = remember(tasks, schedule, today, doneToday) { agenda(tasks, schedule, today, doneToday) }
+    val doneYesterday = remember(marks, today) {
+        val yesterday = today.minusDays(1)
+        marks.filter { it.onDay(yesterday) }.mapTo(hashSetOf()) { it.taskId }
+    }
+    val minute = Instant.ofEpochMilli(rememberNowMillis(60_000L)).atZone(ZoneId.systemDefault()).toLocalTime().toSecondOfDay() / 60
+    val (due, blocks) = remember(tasks, schedule, today, doneToday, doneYesterday, minute) {
+        agenda(tasks, schedule, today, doneToday, minute, doneYesterday)
+    }
     val late = due.filter { it.date?.isBefore(today) == true }
     var moving by remember { mutableStateOf<Task?>(null) }
     val dock = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -79,9 +86,12 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
                 snackbar.showSnackbar("Повторяющуюся задачу перенесите в редакторе")
                 return@launch
             }
-            persist { graph.repository.saveTask(task.copy(date = date)) }
+            if (!persist { graph.repository.moveTask(task.id, task.date, date) }) {
+                snackbar.showSnackbar("Задача уже изменилась")
+                return@launch
+            }
             val result = snackbar.showSnackbar("Перенесено · ${TimeText.date(context, date)}", "Отменить", duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed) persist { graph.repository.saveTask(task) }
+            if (result == SnackbarResult.ActionPerformed) persist { graph.repository.moveTask(task.id, date, task.date) }
         }
     }
 
@@ -96,9 +106,9 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
     fun moveOverdue() {
         val before = movable
         scope.launch {
-            persist { before.forEach { graph.repository.saveTask(it.copy(date = today)) } }
-            val result = snackbar.showSnackbar("Перенесено: ${before.size}", "Отменить", duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed) persist { before.forEach { graph.repository.saveTask(it) } }
+            val moved = persist { before.filter { graph.repository.moveTask(it.id, it.date, today) } }
+            val result = snackbar.showSnackbar("Перенесено: ${moved.size}", "Отменить", duration = SnackbarDuration.Short)
+            if (result == SnackbarResult.ActionPerformed) persist { moved.forEach { graph.repository.moveTask(it.id, today, it.date) } }
         }
     }
 
@@ -126,7 +136,10 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
                     val overdue = task.date?.isBefore(today) == true
                     val block = blocks[task.id]
                     val info = listOfNotNull(
-                        block?.let { clock(it.start) + "–" + clock(it.end) },
+                        block?.let { item ->
+                            val start = item.carriedFrom?.let { "вчера " + clock(it.toLocalTime().toSecondOfDay() / 60) }
+                            (start ?: clock(item.start)) + "–" + clock(item.end)
+                        },
                         if (overdue) "Просрочено · ${TimeText.date(context, task.date!!)}"
                         else task.time?.let { "До ${TimeText.time(context, it.hour, it.minute)}" }
                             ?: task.plan?.fixed?.let { "Начало в ${clock(it)}" }

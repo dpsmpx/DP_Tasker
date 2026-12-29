@@ -24,7 +24,13 @@ def schema(db):
 
 
 assert len(schema(fresh)) == 8
-for version in (1, 2):
+def migrate(db, step):
+    block = database.split(f'Migration({step}, {step+1}) {{', 1)[1].split('\n}', 1)[0]
+    for sql in re.findall(r'db.execSQL\("([^"]+)"\)', block):
+        db.execute(sql)
+
+
+for version in (1, 2, 3):
     db = sqlite3.connect(':memory:')
     db.executescript("""
         CREATE TABLE task (
@@ -43,24 +49,39 @@ for version in (1, 2):
         INSERT INTO goal VALUES ('g','Работа',NULL,100);
         INSERT INTO goal_link VALUES ('a','g');
     """)
-    if version == 2:
+    if version >= 2:
         db.executescript("""
             ALTER TABLE goal ADD COLUMN target INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE goal ADD COLUMN progress INTEGER NOT NULL DEFAULT 0;
             UPDATE goal SET target=10, progress=3;
         """)
+    if version == 3:
+        migrate(db, 2)
+        db.executescript("""
+            INSERT INTO timer(taskId,elapsed,boot,id) VALUES ('a',5730,2,1);
+            INSERT INTO task_mark VALUES ('d','a',10000,60,NULL,NULL,NULL,NULL);
+        """)
+    db.execute("UPDATE task SET done=1, doneAt=10000")
+    db.commit()
     with db:
         db.execute("BEGIN")
-        for step in range(version, 3):
-            block = database.split(f'Migration({step}, {step+1}) {{', 1)[1].split('\n}', 1)[0]
-            for sql in re.findall(r'db.execSQL\("([^"]+)"\)', block):
-                db.execute(sql)
+        for step in range(version, 4):
+            migrate(db, step)
+    assert db.execute("SELECT completionId,revision FROM task").fetchone() == (None if version == 3 else 'c', '')
+    if version == 3:
+        assert db.execute("SELECT elapsed FROM timer").fetchone() == (5730,)
+        assert db.execute("SELECT COUNT(*) FROM task_mark").fetchone() == (2,)
     assert schema(db) == schema(fresh)
     db.execute("INSERT INTO goal_link VALUES ('a','g2')")
     assert db.execute("SELECT date,minute,urgency FROM task").fetchone() == ('2026-01-01',720,'HIGH')
     assert db.execute("SELECT title,archived,plan FROM task").fetchone() == ('Отчёт', 0, None)
     assert db.execute("SELECT id,at,seconds FROM task_mark").fetchone() == ('c', 10000, None)
-    assert db.execute("SELECT id,progress,daily FROM goal").fetchone() == ('g', 3 if version == 2 else 0, 0)
+    assert db.execute("SELECT id,progress,daily FROM goal").fetchone() == ('g', 3 if version >= 2 else 0, 0)
     assert db.execute("SELECT * FROM goal_link ORDER BY goalId").fetchall() == [('a','g'), ('a','g2')]
     assert db.execute("PRAGMA integrity_check").fetchone() == ('ok',)
-    print(f'SQLite {version} -> 3 matches generated Room schema')
+    update = re.search(r'@Query\("(UPDATE goal SET progress[^"]+)"\)', database)[1]
+    db.execute("UPDATE goal SET title='Новое имя',target=20,progress=0")
+    for delta in [-1] + [1] * 10:
+        db.execute(update, dict(id="g", delta=delta))
+    assert db.execute("SELECT title,progress FROM goal").fetchone() == ('Новое имя',10)
+    print(f'SQLite {version} -> 4 matches generated Room schema')

@@ -28,11 +28,13 @@ object TaskWidget {
         val items = RemoteViews.RemoteCollectionItems.Builder()
         due.take(30).forEachIndexed { index, task ->
             val row = RemoteViews(context.packageName, R.layout.widget_row)
-            val time = agenda.blocks[task.id]?.let {
-                TimeText.time(context, it.start / 60 % 24, it.start % 60) + if (it.start >= 1440) " +1" else ""
+            val time = agenda.blocks[task.id]?.let { block ->
+                block.carriedFrom?.let { "Вчера " + TimeText.time(context, it.hour, it.minute) }
+                    ?: (TimeText.time(context, block.start / 60 % 24, block.start % 60) +
+                        if (block.start >= 1440) " +1" else "")
             } ?: task.time?.let { TimeText.time(context, it.hour, it.minute) }
             row.setTextViewText(R.id.title, listOfNotNull(time, task.title).joinToString(" "))
-            row.setOnClickFillInIntent(R.id.check, Intent().putExtra(TaskReceiver.EXTRA_ID, task.id)
+            row.setOnClickFillInIntent(R.id.check, Intent().forTask(task)
                 .putExtra(TaskReceiver.EXTRA_COMPLETION, java.util.UUID.randomUUID().toString()))
             items.addItem(index.toLong(), row)
         }

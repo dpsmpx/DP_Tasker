@@ -77,20 +77,13 @@ internal fun ColumnScope.DayPlanScreen(
     var missing by rememberSaveable { mutableStateOf(false) }
     var partial by rememberSaveable { mutableStateOf(false) }
     var focus by rememberSaveable { mutableStateOf<String?>(null) }
-    val carry =
-        saved
-            ?.takeIf { it.date == today.minusDays(1) }
-            ?.blocks
-            .orEmpty()
-            .filter { it.end > 1440 }
-            .map { Window(maxOf(0, it.start - 1440), it.end - 1440) }
     var hoursEdit by rememberSaveable(today) { mutableStateOf<List<Int>?>(null) }
     val hours =
         hoursEdit?.let { DayHours(it[0], it[1], it[2]) }
             ?: schedule?.hours
             ?: DayHours(prefs.dayStart, prefs.dayEnd, prefs.dayGap)
     var busyEdit by rememberSaveable(today) { mutableStateOf<List<Int>?>(null) }
-    val busy = busyEdit ?: (schedule?.busy ?: carry).flatMap { listOf(it.start, it.end) }
+    val busy = busyEdit ?: schedule?.busy.orEmpty().flatMap { listOf(it.start, it.end) }
     val occupied = busy.chunked(2).map { Window(it[0], it[1]) }
     var excludeEdit by rememberSaveable(today) { mutableStateOf<List<String>?>(null) }
     val excluded = excludeEdit?.toSet() ?: schedule?.excluded.orEmpty()
@@ -134,9 +127,18 @@ internal fun ColumnScope.DayPlanScreen(
     val pool = available.filter { it.plan != null }
     val candidates = pool.filter { it.plan?.required == true || it.id !in excluded }
     val names = available.associateBy { it.id }
-    val accepted = schedule?.blocks.orEmpty().filter { names[it.id]?.plan != null }
+    val yesterday = today.minusDays(1)
+    val doneYesterday =
+        remember(marks, yesterday) {
+            marks.filter { it.onDay(yesterday) }.mapTo(hashSetOf()) { it.taskId }
+        }
+    val accepted =
+        saved?.blocksOn(today, minute, doneYesterday).orEmpty().filter {
+            names[it.id]?.plan != null
+        }
     val pending = preview || schedule == null
-    val retained = accepted.filter { it.start < minute }
+    // A block retained from yesterday is already committed, even at exactly 00:00.
+    val retained = accepted.filter { it.carriedFrom != null || it.start < minute }
     val after =
         maxOf(
             minute,
@@ -314,9 +316,11 @@ internal fun ColumnScope.DayPlanScreen(
                         val prev = accepted.find { it.id == t.id }
                         val hint =
                             when {
+                                b.carriedFrom != null -> "Из вчерашнего плана"
                                 pending && prev != null && prev.start != b.start ->
                                     "Было · ${clock(prev.start)}"
-                                b.id in extras || b.id in exceptions && b.locked -> "Закреплено на сегодня"
+                                b.id in extras || b.id in exceptions && b.locked ->
+                                    "Закреплено на сегодня"
                                 b.locked -> "Закреплено"
                                 t.time != null -> "Срок · ${t.time}"
                                 else -> "${b.end-b.start} мин"
@@ -426,7 +430,9 @@ internal fun ColumnScope.DayPlanScreen(
             Text("Участие в плане")
             for (t in available) {
                 val p = t.plan
-                if (retained.any { it.id == t.id }) Text(t.title + " · Началось")
+                if (retained.any { it.id == t.id && it.carriedFrom != null })
+                    Text(t.title + " · Из вчерашнего плана")
+                else if (retained.any { it.id == t.id }) Text(t.title + " · Началось")
                 else if (p == null)
                     OptionRow(t.title, "Задать длительность") {
                         options = false
@@ -506,8 +512,22 @@ internal fun ColumnScope.DayPlanScreen(
             title = { Text(t.title) },
             text = {
                 Column {
-                    Text(clock(b.start) + " – " + clock(b.end) + " · ${b.end - b.start} мин")
-                    if (!pending && t.plan?.fixed == null && b.start >= minute) {
+                    val original = b.carriedFrom
+                    val beganYesterday = original != null && original.toLocalDate() < today
+                    val start =
+                        if (original == null) b.start
+                        else original.toLocalTime().toSecondOfDay() / 60
+                    val elapsed = b.end - start + if (beganYesterday) 1440 else 0
+                    Text(
+                        (if (beganYesterday) "Вчера " else "") +
+                            clock(start) +
+                            " – " +
+                            clock(b.end) +
+                            " · $elapsed мин"
+                    )
+                    if (
+                        !pending && original == null && t.plan?.fixed == null && b.start >= minute
+                    ) {
                         TextButton(
                             onClick = {
                                 persistLater {

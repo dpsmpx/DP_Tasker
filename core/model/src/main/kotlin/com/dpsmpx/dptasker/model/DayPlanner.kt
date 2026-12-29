@@ -31,6 +31,8 @@ interface SchedulePlanner {
  * work budget, never a proof of infeasibility.
  */
 object DayPlanner : SchedulePlanner {
+    private const val MAX_DEPTH = 160
+
     override fun arrange(
         tasks: List<Task>,
         date: LocalDate,
@@ -60,11 +62,31 @@ object DayPlanner : SchedulePlanner {
         fun deadline(t: Task) =
             if (t.date == date && t.time != null) minOf(until, t.time.toSecondOfDay() / 60)
             else until
+        // A wide window must not claim the only slot available to a constrained task.
+        // Count admissible starting minutes before allocating the first slot.
+        val flexibility =
+            candidates.associate { t ->
+                val rule = rules.getValue(t.id)
+                val end = deadline(t)
+                t.id to
+                    when {
+                        t.id in locks || rule.fixed != null -> 1L
+                        rule.windows.isEmpty() -> maxOf(0, end - from - rule.minutes + 1).toLong()
+                        else ->
+                            rule.windows.sumOf { w ->
+                                maxOf(
+                                        0,
+                                        minOf(w.end, end) - maxOf(w.start, from) - rule.minutes + 1,
+                                    )
+                                    .toLong()
+                            }
+                    }
+            }
         val order =
             candidates.sortedWith(
                 compareByDescending<Task> { it.id in locks || it.plan?.fixed != null }
                     .thenByDescending { it.id in forced }
-                    .thenByDescending { it.plan!!.windows.isNotEmpty() }
+                    .thenBy { flexibility.getValue(it.id) }
                     .thenBy { deadline(it) }
                     .thenByDescending { it.urgency.ordinal }
                     .thenBy { it.id }
@@ -75,6 +97,29 @@ object DayPlanner : SchedulePlanner {
         var score = -1L
         var solved = false
         fun pause(id: String) = maxOf(gap, rules.getValue(id).pause)
+        // Include boundaries from unplaced tasks: a valid gap can be strictly inside
+        // the current task's window. Precompute them once, within the search depth.
+        val beforeStarts = mutableSetOf<Int>()
+        val afterEnds = mutableSetOf<Int>()
+        for (t in order.take(MAX_DEPTH)) {
+            val r = rules.getValue(t.id)
+            fun boundaries(start: Int, end: Int) {
+                val low = maxOf(from, start)
+                val high = minOf(deadline(t), end) - r.minutes
+                if (low <= high) {
+                    beforeStarts += low
+                    beforeStarts += high
+                    afterEnds += low + r.minutes + pause(t.id)
+                    afterEnds += high + r.minutes + pause(t.id)
+                }
+            }
+            val fixed = locks[t.id]?.start ?: r.fixed
+            when {
+                fixed != null -> boundaries(fixed, fixed + r.minutes)
+                r.windows.isEmpty() -> boundaries(from, until)
+                else -> r.windows.forEach { boundaries(it.start, it.end) }
+            }
+        }
         fun choices(t: Task, r: PlanRule = rules.getValue(t.id)): List<Block> {
             val prev = r.after?.let { placed[it] }
             if (r.after != null && r.after !in completed && prev == null) return emptyList()
@@ -107,6 +152,10 @@ object DayPlanner : SchedulePlanner {
             }
             if (r.windows.isEmpty()) gapOptions(start, end)
             else r.windows.forEach { gapOptions(it.start, it.end) }
+            if (fixed == null && points.isNotEmpty()) {
+                points.addAll(afterEnds)
+                beforeStarts.forEach { points.add(it - r.minutes - pause(t.id)) }
+            }
             return points
                 .filter { a ->
                     val b = a + r.minutes
@@ -141,7 +190,7 @@ object DayPlanner : SchedulePlanner {
                 best = placed.toMap()
                 if (best.size == sorted.size) solved = true
             }
-            if (i == sorted.size || i >= 160 || solved) return
+            if (i == sorted.size || i >= MAX_DEPTH || solved) return
             val t = sorted[i]
             for (b in choices(t)) {
                 placed[t.id] = b
@@ -152,7 +201,7 @@ object DayPlanner : SchedulePlanner {
             visit(i + 1, value)
         }
         visit(0, 0L)
-        val limited = budget <= 0 || sorted.size > 160
+        val limited = budget <= 0 || sorted.size > MAX_DEPTH
         placed.putAll(best)
         val titles = order.associate { it.id to it.title }
         val alternatives = mutableMapOf<String, Block>()

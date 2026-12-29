@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val appVersion = "0.12"
+val appVersion = "0.13"
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toInt()
 
 android {
@@ -56,12 +56,6 @@ android {
             versionNameSuffix = "-debug"
             manifestPlaceholders["taskerLabel"] = "DP Tasker Debug"
         }
-    }
-
-    // Только NewApi: вызов, которого нет на Android 12, останавливает релиз.
-    lint {
-        checkReleaseBuilds = false
-        checkOnly += "NewApi"
     }
 
     buildFeatures { compose = true }

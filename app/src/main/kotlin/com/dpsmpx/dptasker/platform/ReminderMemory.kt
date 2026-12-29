@@ -10,6 +10,19 @@ import android.content.Context
 class ReminderMemory(context: Context) {
     private val store = context.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
 
+    /** Direct Boot uses only opaque task IDs and scheduled timestamps. */
+    fun scheduleLocked(scheduler: Scheduler, notifier: Notifier) {
+        val now = System.currentTimeMillis()
+        var missed = false
+        store.all.forEach { (key, value) ->
+            if (key.startsWith("at:") && value is Long) {
+                if (value <= now) missed = true
+                else scheduler.setTaskReminder(key.removePrefix("at:"), value)
+            }
+        }
+        if (missed) notifier.lockedReminder()
+    }
+
     fun planned(id: String): Long? = read("at:$id")
 
     fun plan(id: String, at: Long?) = write("at:$id", at)

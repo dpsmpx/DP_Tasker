@@ -49,6 +49,8 @@ data class TaskEntity(
     val nudged: Long? = null,
     @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
     val plan: String? = null,
+    val completionId: String? = null,
+    @ColumnInfo(defaultValue = "''") val revision: String = "",
 )
 
 /** Отметка «сделано» своей задачи (D-033): когда, мс UTC. */
@@ -116,23 +118,47 @@ interface TaskDao {
     suspend fun deleteMarksOf(taskId: String)
 }
 
-@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class, MeterEntity::class, MeterLink::class, TimerEntity::class, SavedDay::class], version = 3, exportSchema = false)
+@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class, MeterEntity::class, MeterLink::class, TimerEntity::class, SavedDay::class], version = 4, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
     abstract fun goals(): GoalDao
 
     companion object {
-        /**
-         * Хранилище устройства: напоминания ставятся и до первой разблокировки.
-         * Без fallbackToDestructiveMigration: при повышении версии нужны явные Migration,
-         * иначе Room упадёт при старте вместо молчаливого удаления всех задач и целей.
-         */
-        fun open(context: Context): TaskDatabase =
-            Room.databaseBuilder(
-                context.createDeviceProtectedStorageContext(),
-                TaskDatabase::class.java,
-                "tasker.db",
-            ).addMigrations(ADD_GOAL_NUMBERS, ADD_PLANNING).build()
+        /** Room copies the legacy file on its IO thread, then applies the normal migrations. */
+        fun open(context: Context): TaskDatabase {
+            check(context.getSystemService(android.os.UserManager::class.java).isUserUnlocked)
+            val builder = Room.databaseBuilder(context, TaskDatabase::class.java, "private-tasker.db")
+                .addMigrations(ADD_GOAL_NUMBERS, ADD_PLANNING, ADD_TASK_IDENTITY)
+            val device = context.createDeviceProtectedStorageContext()
+            val oldName = "tasker.db"
+            val old = device.getDatabasePath(oldName)
+            if (old.exists()) {
+                builder.createFromInputStream {
+                    // This is the only opener of the legacy DB. Include transactions still in
+                    // its WAL. Never use Android's default delete-on-corruption handler here.
+                    android.database.sqlite.SQLiteDatabase.openDatabase(
+                        old.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+                        android.database.DatabaseErrorHandler { /* retain original for recovery */ },
+                    ).use { db ->
+                        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use {
+                            check(it.moveToFirst() && it.getInt(0) == 0) { "Не удалось перенести журнал базы" }
+                        }
+                    }
+                    check(java.io.File(old.path + "-wal").length() == 0L)
+                    old.inputStream()
+                }
+                builder.addCallback(object : RoomDatabase.Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        // An interrupted copy or a failed migration leaves the source in place.
+                        db.query("PRAGMA quick_check").use {
+                            check(it.moveToFirst() && it.getString(0) == "ok")
+                        }
+                        device.deleteDatabase(oldName)
+                    }
+                })
+            }
+            return builder.build()
+        }
     }
 }
 
@@ -154,6 +180,10 @@ data class GoalLinkEntity(val taskId: String, val goalId: String)
 
 @Dao
 interface GoalDao {
+    @Query("UPDATE goal SET progress = min(2147483647, max(0, progress + :delta)) WHERE id = :id AND daily = 0 AND target > 0")
+    suspend fun adjustProgress(id: String, delta: Int)
+
+
     @Query("DELETE FROM goal_link WHERE taskId = :task AND goalId = :goal")
     suspend fun unlinkPair(task: String, goal: String)
 
@@ -188,6 +218,9 @@ interface GoalDao {
 
     @Upsert
     suspend fun save(goal: GoalEntity)
+
+    @Query("UPDATE goal SET title = :title, deadline = :deadline, target = :target, daily = :daily, progress = COALESCE(:progress, progress) WHERE id = :id")
+    suspend fun edit(id: String, title: String, deadline: Long?, target: Int, daily: Boolean, progress: Int?): Int
 
     @Upsert
     suspend fun link(link: GoalLinkEntity)
@@ -251,5 +284,14 @@ private val ADD_PLANNING = object : Migration(2, 3) {
         db.execSQL("CREATE TABLE meter_link (taskId TEXT NOT NULL,meterId TEXT NOT NULL,PRIMARY KEY(taskId,meterId))")
         db.execSQL("CREATE TABLE timer (id INTEGER NOT NULL PRIMARY KEY,taskId TEXT NOT NULL,elapsed INTEGER NOT NULL,start INTEGER,boot INTEGER NOT NULL,byDay TEXT)")
         db.execSQL("CREATE TABLE day_plan (id INTEGER NOT NULL PRIMARY KEY,value TEXT NOT NULL)")
+    }
+}
+
+private val ADD_TASK_IDENTITY = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE task ADD COLUMN completionId TEXT")
+        db.execSQL("ALTER TABLE task ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
+        // A missing or ambiguous match must never authorize deletion of history.
+        db.execSQL("UPDATE task SET completionId = (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(id) END FROM task_mark WHERE taskId = task.id AND at = task.doneAt) WHERE done = 1")
     }
 }

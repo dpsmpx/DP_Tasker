@@ -6,34 +6,114 @@ import kotlin.math.roundToInt
 
 data class Transfer(val backup: TaskBackup, val warnings: List<String>)
 
-/**
- * Compare stable identifiers only. Local edits and locally added links survive a repeat transfer.
- */
-data class ImportChanges(val additions: TaskBackup, val meterLinks: List<Pair<String, String>>) {
-    val links
-        get() = additions.goalLinks.size + meterLinks.size
+private fun key(text: String) = "pyd-" + UUID.nameUUIDFromBytes(text.toByteArray())
 
-    val empty
-        get() =
-            additions.run {
-                tasks.isEmpty() &&
-                    goals.isEmpty() &&
-                    marks.isEmpty() &&
-                    meters.isEmpty() &&
-                    links == 0
-            }
+/** Keep the original day total in the preview so a concurrent local edit invalidates consent. */
+data class DayAdjustment(val previous: TaskMark, val replacement: TaskMark)
+
+data class ImportChanges(
+    val additions: TaskBackup,
+    val meterLinks: List<Pair<String, String>>,
+    val adjustments: List<DayAdjustment> = emptyList(),
+    val ambiguous: List<String> = emptyList(),
+    val includeAmbiguous: Boolean = false,
+) {
+    val updatedMarks get() = adjustments.map { it.replacement }
+    val links get() = additions.goalLinks.size + meterLinks.size
+    val empty get() = additions.run {
+        tasks.isEmpty() && goals.isEmpty() && marks.isEmpty() && meters.isEmpty() &&
+            links == 0 && adjustments.isEmpty()
+    }
 }
 
-fun TaskBackup.changesSince(current: TaskBackup): ImportChanges {
+/**
+ * The console records a single total per task and day. The old Android format stores that
+ * total on event 0. Match the entire day before deciding which event IDs are new, and update
+ * the holder of that total separately. No inferred per-event durations.
+ */
+fun TaskBackup.changesSince(current: TaskBackup, includeAmbiguous: Boolean = false): ImportChanges {
     val taskIds = current.tasks.mapTo(hashSetOf()) { it.id }
     val goalIds = current.goals.mapTo(hashSetOf()) { it.id }
     val existing = current.meters.associate { it.id to it.taskIds.toSet() }
-    val events = current.marks.mapTo(hashSetOf()) { it.id }
+    val events = current.marks.associateBy { it.id }
     val pairs = current.goalLinks.toSet()
+    val incomingIds = tasks.mapTo(hashSetOf()) { it.id }
+    val archived = tasks.filter { it.archived }.mapTo(hashSetOf()) { it.id }
+    // A vanished source task may now be represented only in completed_log / time_log.
+    // Use snapshots, never a user's local rename or a native DP Tasker completion.
+    val vanished = current.marks.filter { it.imported && it.taskId !in incomingIds }
+        .groupBy { it.title to it.day() }
+    val previous = current.marks.filter { it.imported }.groupBy { it.taskId to it.day() }
+    val fresh = mutableListOf<TaskMark>()
+    val adjustments = mutableListOf<DayAdjustment>()
+    val ambiguous = mutableListOf<String>()
+
+    for ((identity, rows) in marks.groupBy { it.taskId to it.day() }) {
+        val (task, date) = identity
+        val title = rows.first().title
+        var count = rows.size
+        var total = rows.sumOf { it.seconds ?: 0L }
+        val before = previous[identity].orEmpty()
+        if (task in archived) {
+            val overlap = vanished[title to date].orEmpty()
+            if (overlap.isNotEmpty()) {
+                val accounted = overlap.sumOf { it.seconds ?: 0L }
+                val namesakes = overlap.any { it.taskId != overlap.first().taskId }
+                if (!namesakes && before.isEmpty() && count == overlap.size && total > accounted) {
+                    // Same executions, now only in the archive. Propose the new total on
+                    // the original task. The UI requires consent for every day adjustment.
+                    val holder = overlap.firstOrNull { it.seconds != null } ?: overlap.minBy { it.id }
+                    val seconds = total - accounted + (holder.seconds ?: 0L)
+                    adjustments += DayAdjustment(holder, holder.copy(seconds = seconds, byDay = null))
+                    continue
+                }
+                val uncertain = namesakes ||
+                    overlap.size > count || total < accounted ||
+                    (count == overlap.size && total != accounted)
+                if (uncertain) {
+                    ambiguous += "$date · $title · в архиве $count, на устройстве ${overlap.size}"
+                    if (!includeAmbiguous) continue
+                }
+                // Even when two tasks share a name, only the part not yet accounted for is new.
+                count = (count - overlap.size).coerceAtLeast(0)
+                total = (total - accounted).coerceAtLeast(0)
+                if (count == 0) continue
+            }
+        }
+        val previousSeconds = before.sumOf { it.seconds ?: 0L }
+        val first = rows.first()
+        if (before.size > count || (before.isNotEmpty() && total < previousSeconds)) {
+            // A stale export must not roll the phone back.
+            ambiguous += "$date · $title · итог в файле меньше сохранённого"
+            if (!includeAmbiguous) continue
+            total = maxOf(previousSeconds, total)
+        }
+        if (total != previousSeconds) {
+            val holder = before.firstOrNull { it.seconds != null } ?: events[first.id]
+                ?: before.minByOrNull { it.id }
+            if (holder != null) {
+                val updated = holder.copy(seconds = total - previousSeconds + (holder.seconds ?: 0L), byDay = null)
+                adjustments += DayAdjustment(holder, updated)
+            }
+        }
+        // Deleting one of the ordinal entries can leave a gap in its IDs. An older
+        // file with fewer entries must not refill that gap on top of a later ordinal.
+        var missing = (count - before.size).coerceAtLeast(0)
+        val carryTotal = before.isEmpty() && first.id !in events
+        for (i in 0 until count) {
+            if (missing == 0) break
+            val row = rows[i]
+            if (row.id in events) continue
+            missing--
+            val seconds = total.takeIf { carryTotal && i == 0 && it > 0 }
+            fresh += if (row.seconds == seconds) row else row.copy(seconds = seconds)
+        }
+    }
+    val addedIds = fresh.mapTo(hashSetOf()) { it.taskId }
     return ImportChanges(
         TaskBackup(
-            tasks.filterNot { it.id in taskIds },
-            marks.filterNot { it.id in events },
+            tasks.filter { it.id !in taskIds && (!it.archived || it.id in addedIds) },
+            fresh,
             goals.filterNot { it.id in goalIds },
             goalLinks.filterNot { it in pairs },
             meters = meters.filterNot { it.id in existing },
@@ -42,12 +122,15 @@ fun TaskBackup.changesSince(current: TaskBackup): ImportChanges {
             val linked = existing[m.id].orEmpty()
             m.taskIds.filterNot { it in linked }.map { it to m.id }
         },
+        adjustments,
+        ambiguous,
+        includeAmbiguous,
     )
 }
 
 /** Both console formats store daily totals twice. Import the residual, never the sum. */
 object Pydroid {
-    private fun key(text: String) = "pyd-" + UUID.nameUUIDFromBytes(text.toByteArray())
+    const val MAX_BYTES = 4 * 1024 * 1024
 
     private fun obj(value: Any?) = value as? Map<*, *> ?: error("Ожидался объект JSON")
 

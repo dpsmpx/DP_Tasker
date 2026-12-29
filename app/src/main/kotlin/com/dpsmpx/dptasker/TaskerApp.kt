@@ -18,6 +18,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 class AppGraph(context: Context) {
+    init {
+        check(context.getSystemService(android.os.UserManager::class.java).isUserUnlocked)
+        val device = context.createDeviceProtectedStorageContext()
+        for (name in listOf("settings", "autobackup")) {
+            if (device.getSharedPreferences(name, Context.MODE_PRIVATE).all.isNotEmpty()) {
+                check(context.moveSharedPreferencesFrom(device, name))
+            }
+        }
+    }
+
     val settings = Settings(context)
     val notifier = Notifier(context)
     private val database = TaskDatabase.open(context)
@@ -29,9 +39,8 @@ class AppGraph(context: Context) {
 class TaskerApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        val graph = graph(this)
-        graph.notifier.createChannels()
-        scope.launch { graph.repository.widgetAgenda.collect { TaskWidget.update(this@TaskerApp, it) } }
+        Notifier(this).createChannels()
+        if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) graph(this)
     }
 
     companion object {
@@ -45,7 +54,16 @@ class TaskerApp : Application() {
         private var graph: AppGraph? = null
 
         fun graph(context: Context): AppGraph =
-            graph ?: synchronized(this) { graph ?: AppGraph(context.applicationContext).also { graph = it } }
+            graph ?: synchronized(this) {
+                val app = context.applicationContext
+                graph ?: AppGraph(app).also { created ->
+                    graph = created
+                    created.notifier.clearLockedReminder()
+                    scope.launch {
+                        created.repository.widgetAgenda.collect { TaskWidget.update(app, it) }
+                    }
+                }
+            }
     }
 }
 

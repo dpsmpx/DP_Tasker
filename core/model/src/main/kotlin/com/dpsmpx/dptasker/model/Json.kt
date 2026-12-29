@@ -10,16 +10,24 @@ object Json {
     private const val MAX_DEPTH = 64
 
     /** Разбор всего текста; ошибка — [IllegalArgumentException] с местом в тексте. */
-    fun parse(text: String): Any? = try {
-        Parser(text).run { value(0).also { space(); require(at == text.length) { "лишнее после JSON на $at" } } }
-    } catch (_: IndexOutOfBoundsException) {
-        throw IllegalArgumentException("JSON обрывается")
+    fun parse(text: String): Any? = parse(text.reader())
+
+    /** Stream selected top-level arrays. Only the current row needs an intermediate JSON tree. */
+    internal fun parse(
+        input: java.io.Reader,
+        rows: Set<String> = emptySet(),
+        consume: (String, Any?) -> Unit = { _, _ -> },
+    ): Any? = Parser(input, rows, consume).parse()
+
+    internal fun writeTo(out: Appendable, value: Any?) {
+        write(out, value, "")
+        out.append('\n')
     }
 
     /** Запись с отступом в 2 пробела; массив из одних чисел и строк — в одну строку. Кириллица — как есть. */
     fun write(value: Any?): String = StringBuilder().also { write(it, value, "") }.append('\n').toString()
 
-    private fun write(out: StringBuilder, value: Any?, indent: String) {
+    private fun write(out: Appendable, value: Any?, indent: String) {
         when (value) {
             null -> out.append("null")
             is String -> quote(out, value)
@@ -45,6 +53,16 @@ object Json {
                 }
                 out.append(indent).append('}')
             }
+            is Sequence<*> -> {
+                val inner = "$indent  "
+                out.append('[')
+                value.forEachIndexed { index, item ->
+                    if (index > 0) out.append(',')
+                    out.append('\n').append(inner)
+                    write(out, item, inner)
+                }
+                out.append('\n').append(indent).append(']')
+            }
             is List<*> -> {
                 if (value.none { it is Map<*, *> || it is List<*> }) {
                     out.append('[')
@@ -69,7 +87,7 @@ object Json {
         }
     }
 
-    private fun quote(out: StringBuilder, text: String) {
+    private fun quote(out: Appendable, text: String) {
         out.append('"')
         for (c in text) {
             when (c) {
@@ -86,13 +104,38 @@ object Json {
         out.append('"')
     }
 
-    private class Parser(private val text: String) {
-        var at = 0
+    private class Parser(
+        private val input: java.io.Reader,
+        private val rows: Set<String>,
+        private val consume: (String, Any?) -> Unit,
+    ) {
+        private var at = 0
+        private var next = input.read()
+        private val current: Char
+            get() {
+                require(next != -1) { "JSON обрывается" }
+                return next.toChar()
+            }
+
+        private fun take(): Char {
+            val result = current
+            next = input.read()
+            at++
+            return result
+        }
+
+        fun parse(): Any? {
+            if (next == '\uFEFF'.code) take()
+            val root = value(0)
+            space()
+            require(next == -1) { "лишнее после JSON на $at" }
+            return root
+        }
 
         fun value(depth: Int): Any? {
             require(depth < MAX_DEPTH) { "слишком глубоко на $at" }
             space()
-            return when (val c = text[at]) {
+            return when (val c = current) {
                 '{' -> obj(depth)
                 '[' -> array(depth)
                 '"' -> string()
@@ -105,29 +148,34 @@ object Json {
 
         private fun obj(depth: Int): Map<String, Any?> {
             val map = LinkedHashMap<String, Any?>()
-            at++
+            take()
             space()
-            if (text[at] == '}') return map.also { at++ }
+            if (current == '}') return map.also { take() }
             while (true) {
                 space()
                 val key = string()
                 space()
                 expect(':')
-                map[key] = value(depth + 1)
+                require(!map.containsKey(key)) { "повтор поля на $at" }
                 space()
-                if (text[at] == ',') at++ else return map.also { expect('}') }
+                map[key] = if (depth == 0 && key in rows && current == '[') {
+                    array(depth + 1, key)
+                } else value(depth + 1)
+                space()
+                if (current == ',') take() else return map.also { expect('}') }
             }
         }
 
-        private fun array(depth: Int): List<Any?> {
+        private fun array(depth: Int, field: String? = null): List<Any?> {
             val list = mutableListOf<Any?>()
-            at++
+            take()
             space()
-            if (text[at] == ']') return list.also { at++ }
+            if (current == ']') return list.also { take() }
             while (true) {
-                list += value(depth + 1)
+                val item = value(depth + 1)
+                if (field == null) list += item else consume(field, item)
                 space()
-                if (text[at] == ',') at++ else return list.also { expect(']') }
+                if (current == ',') take() else return list.also { expect(']') }
             }
         }
 
@@ -135,18 +183,17 @@ object Json {
             expect('"')
             val out = StringBuilder()
             while (true) {
-                when (val c = text[at++]) {
+                when (val c = take()) {
                     '"' -> return out.toString()
-                    '\\' -> when (val e = text[at++]) {
+                    '\\' -> when (val e = take()) {
                         'n' -> out.append('\n')
                         't' -> out.append('\t')
                         'r' -> out.append('\r')
                         'b' -> out.append('\b')
                         'f' -> out.append('\u000C')
                         'u' -> {
-                            val code = text.substring(at, at + 4).toIntOrNull(16) ?: throw IllegalArgumentException("\\u на $at")
+                            val code = buildString { repeat(4) { append(take()) } }.toIntOrNull(16) ?: throw IllegalArgumentException("\\u на $at")
                             out.append(code.toChar())
-                            at += 4
                         }
                         '"', '\\', '/' -> out.append(e)
                         else -> throw IllegalArgumentException("\\$e на $at")
@@ -157,44 +204,42 @@ object Json {
         }
 
         private fun number(): Any {
-            val start = at
-            if (text[at] == '-') at++
+            val raw = StringBuilder()
+            fun digits() {
+                val start = at
+                while (next in 48..57) {
+                    require(raw.length < 100) { "слишком длинное число" }
+                    raw.append(take())
+                }
+                require(at > start) { "нет цифр на $at" }
+            }
+            if (current == '-') raw.append(take())
             digits()
-            var whole = true
-            if (at < text.length && text[at] == '.') {
-                whole = false
-                at++
+            if (next == '.'.code) {
+                raw.append(take())
                 digits()
             }
-            if (at < text.length && (text[at] == 'e' || text[at] == 'E')) {
-                whole = false
-                at++
-                if (text[at] == '+' || text[at] == '-') at++
+            if (next == 'e'.code || next == 'E'.code) {
+                raw.append(take())
+                if (current == '+' || current == '-') raw.append(take())
                 digits()
             }
-            val raw = text.substring(start, at)
-            return (if (whole) raw.toLongOrNull() else null) ?: raw.toDouble()
-        }
-
-        private fun digits() {
-            val start = at
-            while (at < text.length && text[at] in '0'..'9') at++
-            require(at > start) { "нет цифр на $at" }
+            val number = raw.toString()
+            return number.toLongOrNull() ?: number.toDouble()
         }
 
         private fun word(word: String, value: Any?): Any? {
-            require(text.startsWith(word, at)) { "ожидалось $word на $at" }
-            at += word.length
+            word.forEach { expect(it) }
             return value
         }
 
         private fun expect(c: Char) {
-            require(text[at] == c) { "ожидалось «$c» на $at" }
-            at++
+            require(current == c) { "ожидалось «$c» на $at" }
+            take()
         }
 
-        fun space() {
-            while (at < text.length && text[at].isWhitespace()) at++
+        private fun space() {
+            while (next != -1 && current.isWhitespace()) take()
         }
     }
 }

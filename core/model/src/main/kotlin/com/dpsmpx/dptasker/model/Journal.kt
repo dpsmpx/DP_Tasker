@@ -80,3 +80,7 @@ fun TaskMark.corrected(atMillis: Long, elapsed: Long?, now: Long, zone: ZoneId):
         byDay = if (retain) byDay else null,
     )
 }
+
+/** Imported daily totals have no clock time. They contribute counts only. */
+fun historyStats(marks: List<TaskMark>): TaskStats =
+    TaskHistory.stats(marks.filterNot { it.imported }.map { it.at }).copy(count = marks.size)

@@ -9,6 +9,7 @@ import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Instances
 import com.dpsmpx.dptasker.model.Window
+import com.dpsmpx.dptasker.TaskerApp
 import java.time.Instant
 import java.time.LocalDate
 import com.dpsmpx.dptasker.model.Task
@@ -100,9 +101,10 @@ object TaskCalendar {
     fun write(context: Context, calendarId: Long, task: Task, zone: ZoneId = ZoneId.systemDefault()): CalendarWrite {
         val date = task.date ?: return CalendarWrite.Failed
         if (!granted(context)) return CalendarWrite.Failed
+        val sendNotes = TaskerApp.graph(context).settings.state.value.calendarNotes
         val values = ContentValues().apply {
             put(Events.TITLE, (if (task.done) DONE else "") + task.title)
-            put(Events.DESCRIPTION, if (task.note.isBlank()) MARKER else task.note.trimEnd() + "\n\n" + MARKER)
+            put(Events.DESCRIPTION, if (!sendNotes || task.note.isBlank()) MARKER else task.note.trimEnd() + "\n\n" + MARKER)
             put(Events.CUSTOM_APP_PACKAGE, context.packageName)
             val time = task.time
             if (time == null) {
@@ -123,28 +125,43 @@ object TaskCalendar {
         return try {
             val eventId = task.eventId
             if (eventId != null) {
-                val rows = context.contentResolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, eventId), values, null, null)
+                val uri = ContentUris.withAppendedId(Events.CONTENT_URI, eventId)
+                // The selected calendar can change after an import or a permission dialog.
+                // Never send a new title or note to a previously selected account.
+                if (ownCalendar(context, eventId) != calendarId) return CalendarWrite.Gone
+                val rows = context.contentResolver.update(uri, values, null, null)
                 if (rows > 0) CalendarWrite.Written(eventId) else CalendarWrite.Gone
             } else {
                 values.put(Events.CALENDAR_ID, calendarId)
                 val uri = context.contentResolver.insert(Events.CONTENT_URI, values)
                 uri?.let { CalendarWrite.Written(ContentUris.parseId(it)) } ?: CalendarWrite.Failed
             }
-        } catch (e: SecurityException) {
-            CalendarWrite.Failed
-        } catch (e: IllegalArgumentException) {
+        } catch (_: RuntimeException) {
             CalendarWrite.Failed
         }
     }
 
-    fun delete(context: Context, eventId: Long) {
-        if (!granted(context)) return
-        try {
-            context.contentResolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, eventId), null, null)
-        } catch (e: SecurityException) {
-            // Разрешение отняли — событие останется, его удалят в календаре.
-        } catch (e: IllegalArgumentException) {
-            // Календаря больше нет.
+    /** A null cursor means provider failure. A missing row means that the event is gone. */
+    private fun ownCalendar(context: Context, eventId: Long): Long? =
+        checkNotNull(context.contentResolver.query(
+            ContentUris.withAppendedId(Events.CONTENT_URI, eventId),
+            arrayOf(Events.CUSTOM_APP_PACKAGE, Events.DESCRIPTION, Events.DELETED, Events.CALENDAR_ID),
+            null, null, null,
+        )).use { cursor ->
+            if (cursor.moveToFirst() && cursor.getInt(2) == 0 &&
+                cursor.getString(0) == context.packageName &&
+                cursor.getString(1)?.trimEnd()?.endsWith(MARKER) == true
+            ) cursor.getLong(3) else null
+        }
+
+    /** Recreate an event on undo only if its deletion actually succeeded. */
+    fun delete(context: Context, eventId: Long): Boolean {
+        if (!granted(context)) return false
+        return try {
+            ownCalendar(context, eventId) != null &&
+                context.contentResolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, eventId), null, null) > 0
+        } catch (_: RuntimeException) {
+            false
         }
     }
 }

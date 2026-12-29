@@ -96,7 +96,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
     var editing by remember { mutableStateOf<Task?>(null) }
     val today = rememberToday()
     val now = rememberNowMillis(60_000L)
-    val byTask = marks.groupBy { it.taskId }.mapValues { (_, list) -> TaskHistory.stats(list.map { it.at }) }
+    val byTask = remember(marks) { marks.groupBy { it.taskId }.mapValues { (_, list) -> com.dpsmpx.dptasker.model.historyStats(list) } }
     val last = byTask.mapNotNull { (id, stats) -> stats.last?.let { id to it } }.toMap()
     var random by rememberSaveable { mutableStateOf(false) }
     var archive by rememberSaveable { mutableStateOf(false) }
@@ -199,7 +199,7 @@ internal fun markDone(context: android.content.Context, scope: kotlinx.coroutine
     val repository = TaskerApp.graph(context).repository
     val resources = context.resources
     scope.launch {
-        val mark = persist { repository.completeTask(task.id, archive) } ?: return@launch
+        val mark = persist { repository.completeTask(task.id, archive, expected = task) } ?: return@launch
         snackbar.currentSnackbarData?.dismiss()
         val result = snackbar.showSnackbar(resources.getString(R.string.tasks_marked, task.title), resources.getString(R.string.undo), duration = SnackbarDuration.Short)
         if (result == SnackbarResult.ActionPerformed) persist {
@@ -236,11 +236,13 @@ private fun AllTab(
         collapsed = if (id in collapsed) collapsed - id else collapsed + id
     }
     val sections: List<Pair<Int?, List<Pair<Task, Int>>>> = if (sort == TaskSort.DUE && query.isBlank()) {
-        val roots = open.filter { task -> task.parentId == null || open.none { it.id == task.parentId } }
+        val visible = TaskTree.flatten(open, collapsed.toSet(), order)
         fun group(predicate: (Task) -> Boolean): List<Pair<Task, Int>> {
-            val chosen = roots.filter(predicate).map { it.id }.toSet()
-            val keep = chosen + chosen.flatMap { TaskTree.descendants(open, it) }
-            return TaskTree.flatten(open.filter { it.id in keep }, collapsed.toSet(), order)
+            var include = false
+            return visible.filter { (task, depth) ->
+                if (depth == 0) include = predicate(task)
+                include
+            }
         }
         listOf(
             R.string.tasks_group_overdue to group { !it.permanent && it.date?.let { d -> d < today } == true },
@@ -397,18 +399,19 @@ internal fun TaskRow(
     val repository = TaskerApp.graph(context).repository
     val advanced = rememberTasksAdvanced()
     // 0 — компактно, 1 — обычно, 2 — просторно; кнопка отметки всегда 48 dp.
-    val density = TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle().value.density
+    val prefs by TaskerApp.graph(context).settings.state.collectAsStateWithLifecycle()
+    val density = prefs.density
     val overdue = !task.done && !task.permanent && task.date?.let { it < today } == true
     val late = stats != null && TaskHistory.late(stats, now)
     var menu by remember { mutableStateOf(false) }
     // Повторяющиеся не двигаются: сместилось бы расписание.
     val movable = !task.done && !task.permanent && task.repeat == TaskRepeat.None
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = { menu = movable }).padding(start = (depth * 20).dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = { menu = movable }).padding(start = (depth.coerceAtMost(4) * 20).dp)) {
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             for ((label, date) in listOf("Сегодня" to today, "Завтра" to today.plusDays(1), "Через неделю" to today.plusWeeks(1), "Без срока" to null)) {
                 DropdownMenuItem(text = { Text(label) }, onClick = {
                     menu = false
-                    persistLater { repository.saveTask(task.copy(date = date)) }
+                    persistLater { repository.moveTask(task.id, task.date, date) }
                 })
             }
         }
@@ -456,6 +459,6 @@ internal fun TaskRow(
             if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall, color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             if (density != 0 && task.note.isNotBlank()) Text(task.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (!task.done && TaskerApp.graph(context).settings.state.value.showTimer) IconButton(onClick={ measuring=true }) { Icon(AppIcons.Play,"Таймер") }
+        if (!task.done && prefs.showTimer) IconButton(onClick={ measuring=true }) { Icon(AppIcons.Play,"Таймер") }
     }
 }

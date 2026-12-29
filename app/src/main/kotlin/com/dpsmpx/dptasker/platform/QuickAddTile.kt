@@ -8,6 +8,8 @@ import com.dpsmpx.dptasker.QuickAddActivity
 
 /** Плитка в шторке: новая задача, не открывая приложение. */
 class QuickAddTile : TileService() {
+    // PendingIntent overload exists only on API 34+, covered by the SDK guard below.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         val intent = Intent(this, QuickAddActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
