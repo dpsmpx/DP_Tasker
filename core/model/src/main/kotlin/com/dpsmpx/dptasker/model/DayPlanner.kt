@@ -2,15 +2,16 @@ package com.dpsmpx.dptasker.model
 
 import java.time.*
 
-data class Draft(val blocks: List<Block>, val missing: Map<String, String>, val limited: Boolean) {
+data class Draft(
+    val blocks: List<Block>,
+    val missing: Map<String, String>,
+    val limited: Boolean,
+    val alternatives: Map<String, Block> = emptyMap(),
+) {
     fun acceptable(tasks: List<Task>) = tasks.none { it.id in missing && it.plan?.required == true }
 }
 
-/**
- * Bounded search over free gaps. Time is measured in local minutes from midnight. The limit is a
- * work budget, never a proof of infeasibility.
- */
-object DayPlanner {
+interface SchedulePlanner {
     fun arrange(
         tasks: List<Task>,
         date: LocalDate,
@@ -22,6 +23,25 @@ object DayPlanner {
         completed: Set<String> = emptySet(),
         limit: Int = 12_000,
         previous: List<Block> = emptyList(),
+    ): Draft
+}
+
+/**
+ * Bounded search over free gaps. Time is measured in local minutes from midnight. The limit is a
+ * work budget, never a proof of infeasibility.
+ */
+object DayPlanner : SchedulePlanner {
+    override fun arrange(
+        tasks: List<Task>,
+        date: LocalDate,
+        from: Int,
+        until: Int,
+        gap: Int,
+        busy: List<Window>,
+        pinned: List<Block>,
+        completed: Set<String>,
+        limit: Int,
+        previous: List<Block>,
     ): Draft {
         require(from in 0..2880 && until in 1..2880 && gap in 0..1440)
         val candidates =
@@ -55,8 +75,7 @@ object DayPlanner {
         var score = -1L
         var solved = false
         fun pause(id: String) = maxOf(gap, rules.getValue(id).pause)
-        fun choices(t: Task): List<Block> {
-            val r = rules.getValue(t.id)
+        fun choices(t: Task, r: PlanRule = rules.getValue(t.id)): List<Block> {
             val prev = r.after?.let { placed[it] }
             if (r.after != null && r.after !in completed && prev == null) return emptyList()
             val lock = locks[t.id]
@@ -134,16 +153,43 @@ object DayPlanner {
         }
         visit(0, 0L)
         val limited = budget <= 0 || sorted.size > 160
+        placed.putAll(best)
+        val titles = order.associate { it.id to it.title }
+        val alternatives = mutableMapOf<String, Block>()
+        fun conflict(t: Task, rule: PlanRule): String? {
+            val fixed = locks[t.id]?.start ?: rule.fixed
+            val start = fixed ?: rule.windows.singleOrNull()?.start ?: return null
+            val end = if (fixed != null) fixed + rule.minutes else rule.windows.single().end
+            if (start < from && end - rule.minutes < from) return "Начало раньше доступного времени"
+            if (start + rule.minutes > deadline(t)) return "Не успевает к сроку или концу дня"
+            val latest = minOf(end, deadline(t)) - rule.minutes
+            val earliestEnd = maxOf(start, from) + rule.minutes
+            val other =
+                best.values.firstOrNull {
+                    latest < it.end + pause(it.id) && earliestEnd + pause(t.id) > it.start
+                }
+            if (other != null) return "Пересечение с «${titles[other.id]}» с учётом перерыва"
+            if (busy.any { latest < it.end && earliestEnd > it.start }) return "Время уже занято"
+            return null
+        }
         val missing =
             order
                 .filter { it.id !in best }
                 .associate { t ->
                     val rule = rules.getValue(t.id)
+                    if (rule.fixed == null && t.id !in locks && rule.windows.isNotEmpty()) {
+                        choices(t, rule.copy(windows = emptyList()))
+                            .firstOrNull { it.start < 1440 }
+                            ?.let { alternatives[t.id] = it }
+                    }
+                    val collision = conflict(t, rule)
                     t.id to
                         when {
                             t.id !in seen -> "Цикл зависимостей"
                             rule.after != null && rule.after !in best && rule.after !in completed ->
-                                "Сначала выполните предшественника"
+                                titles[rule.after]?.let { "Сначала выполните «$it»" }
+                                    ?: "Сначала выполните предшественника"
+                            collision != null -> collision
                             limited -> "Поиск ограничен. Уточните время"
                             t.id in locks || rule.fixed != null ->
                                 "Проверьте закреплённое время и пересечения"
@@ -152,6 +198,6 @@ object DayPlanner {
                             else -> "Не найден свободный интервал до срока"
                         }
                 }
-        return Draft(best.values.sortedBy { it.start }, missing, limited)
+        return Draft(best.values.sortedBy { it.start }, missing, limited, alternatives)
     }
 }

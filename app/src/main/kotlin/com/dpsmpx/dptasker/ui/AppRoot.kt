@@ -1,6 +1,8 @@
 package com.dpsmpx.dptasker.ui
 
 import androidx.compose.material3.Switch
+import com.dpsmpx.dptasker.model.TaskBackup
+import androidx.compose.material3.AlertDialog
 import com.dpsmpx.dptasker.persist
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarDuration
@@ -164,27 +166,46 @@ private fun SettingsScreen() {
             )
         }
     }
+    var incoming by remember { mutableStateOf<TaskBackup?>(null) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) persistLater {
-            report(
-                runCatching {
-                    // Не readNBytes: он есть только с Android 13.
-                    val bytes = context.contentResolver.openInputStream(uri)!!.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (out.size() <= TaskBackupFormat.MAX_BYTES) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            out.write(buffer, 0, count)
-                        }
-                        out.toByteArray()
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)!!.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (out.size() <= TaskBackupFormat.MAX_BYTES) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        out.write(buffer, 0, count)
                     }
-                    require(bytes.size <= TaskBackupFormat.MAX_BYTES)
-                    graph.repository.importAll(TaskBackupFormat.decode(bytes.decodeToString()))
-                    graph.repository.scheduleMorningDigest()
-                }.isSuccess,
-            )
+                    out.toByteArray()
+                }
+                require(bytes.size <= TaskBackupFormat.MAX_BYTES)
+                TaskBackupFormat.decode(bytes.decodeToString(throwOnInvalidSequence = true))
+            }.onSuccess { data -> context.mainExecutor.execute { incoming = data } }
+                .onFailure { report(false) }
         }
+    }
+    incoming?.let { data ->
+        AlertDialog(
+            onDismissRequest = { incoming = null },
+            title = { Text("Импорт DP Tasker") },
+            text = {
+                Text("Задач · ${data.tasks.size}, отметок · ${data.marks.size}, целей · ${data.goals.size}, показателей · ${data.meters.size}.\n\nЗаписи с совпадающими ID будут обновлены. Остальные останутся." +
+                    (if (data.settings.isEmpty()) "" else " Настройки будут восстановлены из файла.") +
+                    (if (data.schedule == null) "" else " План дня будет заменён."))
+            },
+            confirmButton = { TextButton(onClick = {
+                incoming = null
+                persistLater {
+                    report(runCatching {
+                        graph.repository.importAll(data)
+                        graph.repository.scheduleMorningDigest()
+                    }.isSuccess)
+                }
+            }) { Text("Импортировать") } },
+            dismissButton = { TextButton(onClick = { incoming = null }) { Text("Отмена") } },
+        )
     }
     val backup by graph.autoBackup.state.collectAsStateWithLifecycle()
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -217,7 +238,7 @@ private fun SettingsScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         TextButton(onClick = { section = -1 }) { Text("‹  " + sections[section]) }
         if (section == 2) DayDefaults()
-        if (section == 6) Text("Кружок отмечает задачу, название открывает редактор, кнопка справа — таймер. Для расписания задайте длительность в разделе «Планирование» задачи и откройте «Сегодня» → «План». В «Связях» можно выбрать несколько целей и показателей. Архив сохраняет историю.", Modifier.padding(16.dp))
+        if (section == 6) HelpTopics()
         if (section == 3) {
         ReminderHealth(problemsOnly = false)
         TestReminderButton()

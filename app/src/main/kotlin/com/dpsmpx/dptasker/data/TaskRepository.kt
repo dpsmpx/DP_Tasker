@@ -84,6 +84,21 @@ class TaskRepository(
         m.taskIds.distinct().forEach { goalDao.connect(MeterLink(it,m.id)) }
     }
 
+    suspend fun updateGoalLinks(id: String, added: Set<String>, removed: Set<String>) = locked {
+        db.withTransaction {
+            if (goalDao.allGoals().none { it.id == id }) return@withTransaction
+            for (key in removed) goalDao.unlinkPair(key,id)
+            for (key in added) if (dao.task(key) != null) goalDao.link(GoalLinkEntity(key,id))
+        }
+    }
+
+    suspend fun deleteGoal(id: String) = locked {
+        db.withTransaction {
+            goalDao.unlinkGoal(id)
+            goalDao.delete(id)
+        }
+    }
+
     suspend fun removeMeter(id: String) = locked {
         db.withTransaction { goalDao.clearMeter(id); goalDao.deleteMeter(id) }
     }
@@ -153,22 +168,24 @@ class TaskRepository(
 
     suspend fun exportAll(): TaskBackup = locked { snapshot() }
 
-    suspend fun importPydroid(data: TaskBackup) = locked {
+    suspend fun importPydroid(incoming: TaskBackup): ImportChanges = locked {
         val current = snapshot()
+        val changes = incoming.changesSince(current)
+        if (changes.empty) return@locked changes
+        val data = changes.additions
         val tmp = java.io.File(context.filesDir,"before-pydroid.tmp")
         tmp.writeText(TaskBackupFormat.encode(current,Instant.now()))
         check(tmp.renameTo(java.io.File(context.filesDir,"before-pydroid.json")))
         db.withTransaction {
-            val ids = current.tasks.mapTo(hashSetOf()) { it.id }
-            val goals = current.goals.mapTo(hashSetOf()) { it.id }
-            val meters = current.meters.mapTo(hashSetOf()) { it.id }
-            val marks = current.marks.mapTo(hashSetOf()) { it.id }
-            for (t in data.tasks) if (t.id !in ids) dao.upsertTask(t.toEntity())
-            for (m in data.marks) if (m.id !in marks) dao.upsertMark(m.toEntity())
-            for (g in data.goals) if (g.id !in goals) goalDao.save(GoalEntity(g.id,g.title,g.deadline,g.createdAt,daily=true))
-            for (l in data.goalLinks) if (l.taskId !in ids || l.goalId !in goals) goalDao.link(GoalLinkEntity(l.taskId,l.goalId))
-            for (m in data.meters) if (m.id !in meters) storeMeter(m)
+            for (t in data.tasks) dao.upsertTask(t.toEntity())
+            for (m in data.marks) dao.upsertMark(m.toEntity())
+            for (g in data.goals) goalDao.save(GoalEntity(g.id,g.title,g.deadline,g.createdAt,daily=true))
+            for (l in data.goalLinks) goalDao.link(GoalLinkEntity(l.taskId,l.goalId))
+            for (m in data.meters) storeMeter(m)
+            val added = data.meters.mapTo(hashSetOf()) { it.id }
+            for ((task,meter) in changes.meterLinks) if (meter !in added) goalDao.connect(MeterLink(task,meter))
         }
+        changes
     }
 
     private suspend fun snapshot(): TaskBackup =
@@ -235,9 +252,14 @@ class TaskRepository(
     /** «Сделано» (D-032): повторяющаяся — на следующий срок, прежнее событие календаря — с «✓». */
     /** «Вернуть» после «Сделано»: снять отметку и восстановить прежний срок. */
     suspend fun undoDone(id: String, markId: String, day: Long?) = locked {
-        dao.deleteMark(markId)
-        val task = dao.task(id)?.toModel() ?: return@locked
-        if (!task.permanent) saveTaskLocked(task.copy(done = false, doneAt = null, date = day?.let { LocalDate.ofEpochDay(it) }))
+        db.withTransaction {
+            val mark = dao.mark(markId)?.takeIf { it.taskId == id } ?: return@withTransaction
+            val task = dao.task(id)?.toModel() ?: return@withTransaction
+            dao.deleteMark(markId)
+            if (!task.permanent && dao.marksOf(id).none { it.at > mark.at }) {
+                saveTaskLocked(task.copy(done = false, doneAt = null, date = day?.let { LocalDate.ofEpochDay(it) }))
+            }
+        }
     }
 
     fun bootCount() = android.provider.Settings.Global.getInt(context.contentResolver,
@@ -276,7 +298,9 @@ class TaskRepository(
 
     suspend fun cancelTimer(id: String) = locked { dao.clearTimer(id) }
 
-    suspend fun completeTask(id: String, archive: Boolean = false): TaskMark? = locked {
+    suspend fun completeTask(id: String, archive: Boolean = false, delivery: String? = null): TaskMark? = locked {
+        val markId = delivery ?: UUID.randomUUID().toString()
+        if (delivery != null && dao.mark(markId) != null) return@locked null
         val task = dao.task(id)?.toModel()?.takeIf { !it.done && !it.archived } ?: return@locked null
         val instant = now()
         val today = Instant.ofEpochMilli(instant).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -284,7 +308,7 @@ class TaskRepository(
         val session = dao.activeTimer()?.takeIf { it.taskId == id }
         val parts = session?.parts(SystemClock.elapsedRealtime(), bootCount(), instant)
         val seconds = parts?.total?.div(1000)
-        val mark = TaskMark(UUID.randomUUID().toString(),id,instant,seconds,task.plan?.minutes,task.title,today,parts?.takeIf { it.millis.keys.any { date -> date != today } })
+        val mark = TaskMark(markId,id,instant,seconds,task.plan?.minutes,task.title,today,parts?.takeIf { it.millis.keys.any { date -> date != today } })
         val next = TaskRules.complete(task,today,instant).copy(archived=archive)
         if (!task.permanent && !next.done && task.eventId != null) withCalendar(task.copy(done=true))
         memory.snooze(id,null)

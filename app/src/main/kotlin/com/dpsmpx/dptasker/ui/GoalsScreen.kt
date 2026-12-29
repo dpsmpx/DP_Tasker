@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dpsmpx.dptasker.TaskerApp
 import com.dpsmpx.dptasker.data.GoalEntity
-import com.dpsmpx.dptasker.data.GoalLinkEntity
 import com.dpsmpx.dptasker.model.QuickAdd
 import com.dpsmpx.dptasker.model.Task
 import com.dpsmpx.dptasker.model.TaskRepeat
@@ -144,6 +143,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
     var linking by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var sure by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
     // Доля считается по разовым шагам; повторяющиеся и постоянные видны в отметках.
     val today = rememberToday()
     val ids = own.map { it.id }.toSet()
@@ -178,8 +178,17 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                     FilledTonalButton(onClick = { persistLater { graph.goals.save(goal.copy(progress = goal.progress + 1)) } }) { Text("+1") }
                 }
             }
-            Text(if (goal.daily) "На день · $done из ${progress.total}" else "Шаги · $done из ${steps.size} · отметок $markCount$due", style = MaterialTheme.typography.bodySmall)
+            Text(when {
+                goal.daily && progress.total == 0 -> "На день · нет дел на сегодня"
+                goal.daily -> "На день · $done из ${progress.total}" + if (done == progress.total) " · достигнута" else ""
+                goal.target > 0 -> "Счётчик · вручную$due"
+                else -> "Шаги · $done из ${steps.size}$due"
+            }, style = MaterialTheme.typography.bodySmall)
             if (open) {
+                Row {
+                    TextButton(onClick = { linking=true }) { Text("Связать задачи") }
+                    TextButton(onClick = { history=true }) { Text("Отметки · $markCount") }
+                }
                 for (task in own.filterNot { it.archived }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val met = goal.daily && marks.any { it.taskId == task.id && it.onDay(today) }
@@ -205,8 +214,7 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                                 val task = Task(id = UUID.randomUUID().toString(), title = quick.title, date = quick.date, time = quick.time, reminder = if (quick.time != null) 0 else null)
                                 step = ""
                                 persistLater {
-                                    graph.repository.saveTask(task)
-                                    graph.goals.link(GoalLinkEntity(task.id, goal.id))
+                                    graph.repository.saveTask(task, goals = listOf(goal.id))
                                 }
                             }
                         }) { Icon(AppIcons.Add, contentDescription = "Добавить шаг") }
@@ -214,83 +222,96 @@ private fun GoalCard(goal: GoalEntity, own: List<Task>, others: List<Task>, mark
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row {
-                    TextButton(onClick = { linking = true }) { Text("Привязать") }
                     TextButton(onClick = { editing = true }) { Text("Изменить") }
-                    TextButton(onClick = {
-                        if (sure) {
-                            persistLater {
-                                graph.goals.unlinkGoal(goal.id)
-                                graph.goals.delete(goal.id)
-                            }
-                        } else {
-                            sure = true
-                        }
-                    }) { Text(if (sure) "Точно?" else "Удалить") }
+                    TextButton(onClick = { sure = true }) { Text("Удалить",color=MaterialTheme.colorScheme.error) }
                 }
             }
         }
     }
+    if (history) FormPage("Отметки цели", { history=false }) {
+        if (markCount == 0) Text("Нет отметок связанных задач.")
+        else JournalRows(own, marks.filter { it.taskId in ids }.sortedBy { it.at })
+    }
+    if (sure) AlertDialog(
+        onDismissRequest={ sure=false },
+        title={ Text("Удалить цель «${goal.title}»?") },
+        text={ Text("Связей будет снято · ${ids.size}. Задачи и отметки сохранятся.") },
+        confirmButton={ TextButton(onClick={ sure=false; persistLater { graph.repository.deleteGoal(goal.id) } }) { Text("Удалить") } },
+        dismissButton={ TextButton(onClick={ sure=false }) { Text("Отмена") } }
+    )
     if (editing) GoalDialog(goal) { editing = false }
     if (linking) {
-        AlertDialog(
-            onDismissRequest = { linking = false },
-            title = { Text("Привязать задачу") },
-            text = {
-                LazyColumn {
-                    if (others.isEmpty()) item { Text("Свободных задач нет") }
-                    items(others, key = { it.id }) { task ->
-                        Text(task.title, Modifier.fillMaxWidth().clickable {
-                            linking = false
-                            persistLater { graph.goals.link(GoalLinkEntity(task.id, goal.id)) }
-                        }.padding(vertical = 12.dp))
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { linking = false }) { Text("Закрыть") } },
-        )
+        var selection by rememberSaveable { mutableStateOf(ids.toList()) }
+        var filter by rememberSaveable { mutableStateOf("") }
+        FormPage("Связать задачи", { linking=false }, {
+            val picked=selection.toSet()
+            persistLater { graph.repository.updateGoalLinks(goal.id,picked - ids,ids - picked) }
+            linking=false
+        }) {
+            OutlinedTextField(filter,{filter=it},label={ Text("Поиск по названию") },singleLine=true,modifier=Modifier.fillMaxWidth())
+            val matches = (own + others).filter { !it.archived && it.title.contains(filter.trim(),ignoreCase=true) }
+            if (matches.isEmpty()) Text("Нет подходящих задач")
+            matches.forEach { task ->
+                SwitchRow(task.title,task.id in selection) { selection = if (it) selection + task.id else selection - task.id }
+            }
+        }
     }
 }
 
 @Composable
 private fun GoalDialog(goal: GoalEntity?, onDismiss: () -> Unit) {
-    val graph = TaskerApp.graph(LocalContext.current)
+    val context = LocalContext.current
+    val graph = TaskerApp.graph(context)
     var text by rememberSaveable { mutableStateOf(goal?.title.orEmpty()) }
-    var daily by rememberSaveable { mutableStateOf(goal?.daily ?: false) }
+    var mode by rememberSaveable { mutableStateOf(when {
+        goal?.daily == true -> 0
+        (goal?.target ?: 0) > 0 -> 2
+        else -> 1
+    }) }
+    var deadline by rememberSaveable { mutableStateOf(goal?.deadline) }
+    var progress by rememberSaveable { mutableStateOf((goal?.progress ?: 0).toString()) }
     var target by rememberSaveable { mutableStateOf(goal?.target?.takeIf { it > 0 }?.toString().orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (goal == null) "Новая цель" else "Изменить цель") },
-        text = {
-            Column {
-                OutlinedTextField(value = text, onValueChange = { text = it }, placeholder = { Text("Выучить язык через 90 дней") })
-                SwitchRow("На день",daily) { daily=it }
-                if (!daily) OutlinedTextField(
-                    value = target,
-                    onValueChange = { value -> target = value.filter { it.isDigit() }.take(6) },
-                    label = { Text("Сколько раз или штук") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+    var error by rememberSaveable { mutableStateOf(false) }
+    FormPage(if (goal == null) "Новая цель" else "Изменить цель", onDismiss, {
+        val daily = mode == 0
+        val quantity = if (mode == 2) target.toIntOrNull() ?: 0 else 0
+        val value = progress.toIntOrNull()
+        if (text.isBlank() || (mode == 2 && (quantity <= 0 || value == null))) error = true
+        else {
+            val quick = QuickAdd.parse(text.trim(), LocalDate.now(), LocalTime.now())
+            val saved = GoalEntity(
+                goal?.id ?: UUID.randomUUID().toString(),quick.title,
+                if (daily) null else deadline ?: quick.date?.toEpochDay(),
+                goal?.createdAt ?: System.currentTimeMillis(),
+                quantity, value ?: 0, daily,
+            )
+            persistLater { graph.goals.save(saved) }
+            onDismiss()
+        }
+    }) {
+        OutlinedTextField(text,{ text=it }, label={Text("Название")}, modifier=Modifier.fillMaxWidth())
+        Modes(listOf("На день","По шагам","Счётчик"),mode) { mode=it; error=false }
+        Text(listOf("Каждая связанная задача даёт один зачёт в день. Выполните все дела на сегодня.",
+            "Учитываются разовые шаги за всё время. Повторы видны в истории.",
+            "Меняйте количество вручную. Отметки задач сохраняются отдельно.")[mode],style=MaterialTheme.typography.bodyMedium)
+        if (mode == 2) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(progress,{progress=it.filter(Char::isDigit).take(9)},modifier=Modifier.weight(1f),
+                    label={Text("Сейчас")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                OutlinedTextField(target,{ target=it.filter(Char::isDigit).take(9) },modifier=Modifier.weight(1f),
+                    label={Text("Цель")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (text.isNotBlank()) {
-                    val quick = QuickAdd.parse(text, LocalDate.now(), LocalTime.now())
-                    val saved = GoalEntity(
-                        goal?.id ?: UUID.randomUUID().toString(),
-                        quick.title,
-                        quick.date?.toEpochDay() ?: goal?.deadline,
-                        goal?.createdAt ?: System.currentTimeMillis(),
-                        if (daily) 0 else target.toIntOrNull() ?: 0,
-                        goal?.progress ?: 0,
-                        daily,
-                    )
-                    persistLater { graph.goals.save(saved) }
-                    onDismiss()
-                }
-            }) { Text("Сохранить") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-    )
+        }
+        if (mode != 0) {
+            val date = deadline?.let(LocalDate::ofEpochDay)
+            OptionRow("Срок",date?.toString() ?: "Без срока") {
+                val start = date ?: LocalDate.now()
+                android.app.DatePickerDialog(context,{ _, year, month, day ->
+                    deadline=LocalDate.of(year,month+1,day).toEpochDay()
+                },start.year,start.monthValue-1,start.dayOfMonth).show()
+            }
+            if (deadline != null) TextButton(onClick={deadline=null}) { Text("Убрать срок") }
+        }
+        if (error) Text("Введите название и для счётчика укажите количество и цель больше нуля.",color=MaterialTheme.colorScheme.error)
+    }
 }

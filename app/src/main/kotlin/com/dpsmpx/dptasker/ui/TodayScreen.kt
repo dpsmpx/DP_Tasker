@@ -182,7 +182,7 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
         if (prefs.showReview) SundayReview(tasks, today)
         if (prefs.showGoals) GoalsStrip(tasks)
     }
-    if (random) RandomPicker(tasks, doneToday, { random = false }) { random = false; timer = it }
+    if (random) RandomPicker(tasks, doneToday, { editing = it }, { random = false }) { random = false; timer = it }
     if (journal) FormPage("Отметки за сегодня", { journal=false }) {
         JournalRows(tasks, marks.filter { it.onDay(today) })
     }

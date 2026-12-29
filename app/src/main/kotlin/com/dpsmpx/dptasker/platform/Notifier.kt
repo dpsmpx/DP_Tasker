@@ -131,7 +131,9 @@ class Notifier(private val context: Context) {
     private fun broadcast(action: String, id: String): PendingIntent = PendingIntent.getBroadcast(
         context,
         action.hashCode() xor id.hashCode(),
-        Intent(context, TaskReceiver::class.java).setAction(action).setData("dptasker://done/$id".toUri()).putExtra(TaskReceiver.EXTRA_ID, id),
+        Intent(context, TaskReceiver::class.java).setAction(action).setData("dptasker://done/$id".toUri()).putExtra(TaskReceiver.EXTRA_ID, id).apply {
+            if (action == TaskReceiver.ACTION_DONE) putExtra(TaskReceiver.EXTRA_COMPLETION, java.util.UUID.randomUUID().toString())
+        },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 

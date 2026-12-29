@@ -26,7 +26,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DayDefaults() {
-    val settings = TaskerApp.graph(LocalContext.current).settings
+    val context = LocalContext.current
+    val settings = TaskerApp.graph(context).settings
     val p by settings.state.collectAsStateWithLifecycle()
     Column(Modifier.padding(12.dp)) {
         TimeField("Начало дня", p.dayStart) { value ->
@@ -38,6 +39,18 @@ internal fun DayDefaults() {
         }
         Text(
             "Если конец раньше начала, день закончится завтра.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val granted =
+            context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        Text(
+            if (granted) "Чтение календаря разрешено."
+            else "Доступ к календарю можно разрешить при выборе встреч.",
+            Modifier.padding(top = 16.dp),
+        )
+        Text(
+            "Сегодня → План → Параметры дня → Добавить из календаря. Занятое время можно ввести вручную.",
             style = MaterialTheme.typography.bodySmall,
         )
     }
@@ -52,6 +65,7 @@ internal fun ColumnScope.DayPlanScreen(
     snackbar: SnackbarHostState,
     edit: (Task) -> Unit,
     timer: (Task) -> Unit,
+    planner: SchedulePlanner = DayPlanner,
 ) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
@@ -136,17 +150,34 @@ internal fun ColumnScope.DayPlanScreen(
         accepted.filter { b ->
             b.locked && b.start >= minute && b.id in plannedIds && names[b.id]?.plan?.fixed == null
         }
-    val extras = overrides
+    var extended by rememberSaveable(today) { mutableStateOf(false) }
+    val pinnedIds = pins.map { it.id }.toSet()
+    val exceptions = schedule?.exceptions.orEmpty()
+    val extras =
+        (overrides - pinnedIds) +
+            pins.filter { it.id in exceptions }.associate { it.id to it.start }
     val input =
-        listOf(future, after, until, hours.gap, busy, pins, finished, extras, pending, accepted)
+        listOf(
+            future,
+            after,
+            until,
+            hours.gap,
+            busy,
+            pins,
+            finished,
+            extras,
+            pending,
+            accepted,
+            extended,
+        )
     var draft by remember(input) { mutableStateOf<Draft?>(null) }
     LaunchedEffect(input) {
         if (pending)
             draft =
                 withContext(Dispatchers.Default) {
-                    DayPlanner.arrange(
+                    planner.arrange(
                         future.map { t ->
-                            val start = extras[t.id]
+                            val start = extras[t.id]?.takeIf { t.plan?.fixed == null }
                             if (start == null) t
                             else t.copy(plan = t.plan!!.copy(fixed = start, windows = emptyList()))
                         },
@@ -155,9 +186,10 @@ internal fun ColumnScope.DayPlanScreen(
                         until,
                         hours.gap,
                         occupied,
-                        pins.filter { it.id !in extras },
+                        pins,
                         finished + retained.map { it.id },
                         previous = accepted,
+                        limit = if (extended) 60000 else 12000,
                     )
                 }
     }
@@ -174,7 +206,12 @@ internal fun ColumnScope.DayPlanScreen(
         if (!valid) return
         scope.launch {
             persist {
-                graph.repository.applyPlan(Schedule(today, blocks, occupied, excluded, hours))
+                val keep =
+                    blocks
+                        .filter { it.id in extras || (it.id in exceptions && it in retained) }
+                        .map { it.id }
+                        .toSet()
+                graph.repository.applyPlan(Schedule(today, blocks, occupied, excluded, hours, keep))
             }
             preview = false
             hoursEdit = null
@@ -215,9 +252,19 @@ internal fun ColumnScope.DayPlanScreen(
         if (result?.limited == true)
             item {
                 Text(
-                    "Поиск остановлен по лимиту. Возможны другие варианты.",
+                    if (valid) "Найден допустимый план. Возможны другие варианты."
+                    else "Достигнут лимит поиска. Прежний план сохранён.",
                     Modifier.padding(8.dp),
                 )
+                if (!extended && future.size <= 160)
+                    TextButton(onClick = { extended = true }) {
+                        Text("Повторить с большим лимитом")
+                    }
+                else
+                    Text(
+                        "Сократите выбор или уточните окна в параметрах дня.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
             }
         if (pending && result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (blocks.isEmpty() && omitted.isEmpty() && (!pending || result != null))
@@ -228,7 +275,21 @@ internal fun ColumnScope.DayPlanScreen(
                 )
                 OptionRow("Выбрать задачи", icon = AppIcons.Add) { options = true }
             }
-        items(blocks, key = { it.id }) { b ->
+        items(blocks.size, key = { blocks[it].id }) { index ->
+            val b = blocks[index]
+            val previousEnd = blocks.getOrNull(index - 1)?.end
+            if (previousEnd != null && previousEnd < b.start) {
+                val label =
+                    if (occupied.any { it.start < b.start && it.end > previousEnd })
+                        "Есть занятое время"
+                    else "Перерыв"
+                Text(
+                    "$label · ${b.start - previousEnd} мин",
+                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             val t = names[b.id] ?: return@items
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -255,6 +316,7 @@ internal fun ColumnScope.DayPlanScreen(
                             when {
                                 pending && prev != null && prev.start != b.start ->
                                     "Было · ${clock(prev.start)}"
+                                b.id in extras || b.id in exceptions && b.locked -> "Закреплено на сегодня"
                                 b.locked -> "Закреплено"
                                 t.time != null -> "Срок · ${t.time}"
                                 else -> "${b.end-b.start} мин"
@@ -391,7 +453,27 @@ internal fun ColumnScope.DayPlanScreen(
                     preview = true
                     edit(t)
                 }
-                if (t.plan?.fixed == null)
+                result?.alternatives?.get(key)?.let { slot ->
+                    OutlinedButton(
+                        onClick = {
+                            overrides = overrides + (key to slot.start)
+                            preview = true
+                            missing = false
+                        }
+                    ) {
+                        Text("Только сегодня · ${clock(slot.start)} – ${clock(slot.end)}")
+                    }
+                }
+                if (key in overrides)
+                    TextButton(
+                        onClick = {
+                            overrides = overrides - key
+                            missing = false
+                        }
+                    ) {
+                        Text("Вернуть обычные условия")
+                    }
+                if (t.plan?.fixed == null && pins.none { it.id == key })
                     TimeField("На сегодня", overrides[key] ?: maxOf(minute, 1080)) {
                         overrides = overrides + (key to it)
                         preview = true
@@ -424,7 +506,7 @@ internal fun ColumnScope.DayPlanScreen(
             title = { Text(t.title) },
             text = {
                 Column {
-                    Text(clock(b.start) + " – " + clock(b.end))
+                    Text(clock(b.start) + " – " + clock(b.end) + " · ${b.end - b.start} мин")
                     if (!pending && t.plan?.fixed == null && b.start >= minute) {
                         TextButton(
                             onClick = {
@@ -439,6 +521,7 @@ internal fun ColumnScope.DayPlanScreen(
                                             occupied,
                                             excluded,
                                             hours,
+                                            if (b.locked) exceptions - b.id else exceptions,
                                         )
                                     )
                                 }

@@ -83,6 +83,7 @@ data class Schedule(
     val busy: List<Window> = emptyList(),
     val excluded: Set<String> = emptySet(),
     val hours: DayHours? = null,
+    val exceptions: Set<String> = emptySet(),
 ) {
     init {
         require(blocks.map { it.id }.distinct().size == blocks.size)
@@ -104,6 +105,7 @@ data class Schedule(
                     },
                 "busy" to busy.map { listOf(it.start, it.end) },
                 "excluded" to excluded.toList(),
+                "exceptions" to exceptions.toList(),
                 "hours" to
                     hours?.let { mapOf("start" to it.start, "end" to it.end, "gap" to it.gap) },
             )
@@ -132,7 +134,8 @@ data class Schedule(
                 (m["hours"] as? Map<*, *>)?.let {
                     DayHours(it.number("start"), it.number("end"), it.number("gap"))
                 }
-            return Schedule(LocalDate.parse(m["day"] as String), blocks, busy, excluded, hours)
+            val exceptions = (m["exceptions"] as? List<*>).orEmpty().map { it as String }.toSet()
+            return Schedule(LocalDate.parse(m["day"] as String), blocks, busy, excluded, hours, exceptions)
         }
     }
 }

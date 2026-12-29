@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -134,36 +135,55 @@ fun StatsTab(tasks: List<Task>, progress: Progress) {
     val today = progress.today
     val open = tasks.filter { !it.done && !it.permanent }
     val locale = Locale.forLanguageTag("ru")
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    var period by rememberSaveable { mutableStateOf(0) }
+    var page by rememberSaveable { mutableStateOf(-1) }
+    val days = listOf(7,14,28)[period]
+    val series = progress.lastDays(days)
+    val titles = listOf("Серии и рекорды","Привычки","Сравнение недель","Последние 14 дней",
+        "Активность за 16 недель","По дням недели","Открытые задачи")
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)) {
+        item { Modes(listOf("7 дней","14 дней","28 дней"),period) { period=it } }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val numbers = listOf(
-                    "Сегодня" to progress.on(today),
-                    "7 дней" to progress.lastDays(7).sumOf { it.second },
-                    "Серия" to progress.streak,
-                    "Рекорд" to progress.bestStreak,
-                )
-                for ((label, value) in numbers) {
-                    Card(Modifier.weight(1f)) {
-                        Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("$value", style = MaterialTheme.typography.headlineSmall)
-                            Text(label, style = MaterialTheme.typography.labelSmall)
-                        }
+            Section("Отметок · ${series.sumOf { it.second }}     Сегодня · ${progress.on(today)}") {
+                val groups = series.chunked(if (days == 28) 4 else if (days == 14) 2 else 1)
+                Columns(groups.map { group ->
+                    val label = if (group.size == 1) group.first().first.dayOfWeek.getDisplayName(TextStyle.SHORT,locale)
+                        else "${group.first().first.dayOfMonth}–${group.last().first.dayOfMonth}"
+                    label to group.sumOf { it.second }
+                })
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                TextButton(onClick={page=0},modifier=Modifier.weight(1f)) {
+                    Text("Серия · ${progress.streak} дн.    Рекорд · ${progress.bestStreak} дн.")
+                }
+            }
+        }
+        items(3) { row ->
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                for (i in row*2+1..row*2+2) {
+                    TextButton(onClick={ page=i },modifier=Modifier.weight(1f)) {
+                        Text(if (i == 6) "Открытые · ${open.size}" else titles[i])
                     }
                 }
             }
         }
-        item { WeekReview(tasks, progress) }
-        item { Habits(tasks, today) }
-        item {
-            Section("Сделано за 14 дней") { Columns(progress.lastDays(14).map { "${it.first.dayOfMonth}" to it.second }) }
-        }
-        item { Section("Активность за 16 недель") { Heatmap(progress) } }
-        item {
+    }
+    if (page in titles.indices) FormPage(titles[page],{ page=-1 }) {
+        when (page) {
+            0 -> {
+                Text("Текущая серия · ${progress.streak} дн.", style = MaterialTheme.typography.titleLarge)
+                Text("Лучшая серия · ${progress.bestStreak} дн.")
+                Text("Дней с отметками за период · ${series.count { it.second > 0 }} из $days")
+            }
+            1 -> if (tasks.none { it.permanent || (it.repeat == TaskRepeat.Daily && !it.done) }) {
+                Text("Здесь появятся постоянные задачи и ежедневные повторы.")
+            } else Habits(tasks,today)
+            2 -> WeekReview(tasks,progress)
+            3 -> Columns(progress.lastDays(14).map { "${it.first.dayOfMonth}" to it.second })
+            4 -> Heatmap(progress)
+            5 -> {
             Section("По дням недели") {
                 Columns(
                     DayOfWeek.entries.map { day ->
@@ -172,7 +192,7 @@ fun StatsTab(tasks: List<Task>, progress: Progress) {
                 )
             }
         }
-        item {
+        6 -> {
             Section("Открытые задачи") {
                 val rows = listOf(
                     "Просрочено" to open.count { task -> task.date?.let { it < today } == true },
@@ -190,6 +210,7 @@ fun StatsTab(tasks: List<Task>, progress: Progress) {
                         Text("  $value")
                     }
                 }
+            }
             }
         }
     }

@@ -32,7 +32,8 @@ object TaskWidget {
                 TimeText.time(context, it.start / 60 % 24, it.start % 60) + if (it.start >= 1440) " +1" else ""
             } ?: task.time?.let { TimeText.time(context, it.hour, it.minute) }
             row.setTextViewText(R.id.title, listOfNotNull(time, task.title).joinToString(" "))
-            row.setOnClickFillInIntent(R.id.check, Intent().putExtra(TaskReceiver.EXTRA_ID, task.id))
+            row.setOnClickFillInIntent(R.id.check, Intent().putExtra(TaskReceiver.EXTRA_ID, task.id)
+                .putExtra(TaskReceiver.EXTRA_COMPLETION, java.util.UUID.randomUUID().toString()))
             items.addItem(index.toLong(), row)
         }
         val views = RemoteViews(context.packageName, R.layout.widget)

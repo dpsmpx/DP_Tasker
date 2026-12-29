@@ -217,29 +217,49 @@ internal fun MeterPage(
     var ids by rememberSaveable { mutableStateOf(original.taskIds) }
     var error by rememberSaveable { mutableStateOf(false) }
     val count = dailyCount(ids, tasks, marks, today)
-    val score = original.score(count)
+    val nums = values.map { it.toIntOrNull() }
+    val validation =
+        when {
+            nums.any { it == null } -> "Введите целые числа во всех полях."
+            nums[0]!! >= nums[1]!! -> "Минимум должен быть меньше максимума."
+            nums[2]!! !in nums[0]!!..nums[1]!! ->
+                "База должна быть в диапазоне от ${nums[0]} до ${nums[1]}."
+            nums[3]!! !in 0..nums[4]!! || nums[4]!! > 100 ->
+                "Пороги должны идти от меньшего к большему в пределах 0–100%."
+            else -> null
+        }
+    val m =
+        if (validation != null) null
+        else
+            Meter(
+                original.id,
+                title.trim(),
+                nums[2]!!,
+                nums[0]!!,
+                nums[1]!!,
+                nums[3]!!,
+                nums[4]!!,
+                today.toEpochDay(),
+                ids,
+            )
+    val score = (m ?: original).score(count)
+    val rule =
+        when {
+            m == null -> ""
+            count.total == 0 -> "Нет дел на сегодня, остаётся база"
+            count.done * 100L >= count.total.toLong() * m.high -> "Достигнут верхний порог · +1"
+            count.done * 100L < count.total.toLong() * m.low -> "Ниже нижнего порога · −1"
+            else -> "Между порогами, остаётся база"
+        }
+    var discard by rememberSaveable { mutableStateOf(false) }
     FormPage(
         "Показатель",
-        close,
         {
-            val nums = values.mapNotNull { it.toIntOrNull() }
-            val m =
-                runCatching {
-                        require(title.isNotBlank() && nums.size == 5)
-                        Meter(
-                            original.id,
-                            title.trim(),
-                            nums[2],
-                            nums[0],
-                            nums[1],
-                            nums[3],
-                            nums[4],
-                            today.toEpochDay(),
-                            ids,
-                        )
-                    }
-                    .getOrNull()
-            if (m == null) error = true
+            if (m != original && !(creating && title.isBlank() && ids.isEmpty())) discard = true
+            else close()
+        },
+        {
+            if (m == null || m.title.isBlank()) error = true
             else {
                 persistLater { graph.repository.saveMeter(m) }
                 close()
@@ -274,16 +294,26 @@ internal fun MeterPage(
                 number(3, "−1 ниже %", Modifier.weight(1f))
                 number(4, "+1 от %", Modifier.weight(1f))
             }
-            if (error)
+            if (validation != null) Text(validation, color = MaterialTheme.colorScheme.error)
+            else {
                 Text(
-                    "Проверьте название, диапазон, базу и пороги от 0 до 100.",
-                    color = MaterialTheme.colorScheme.error,
+                    "Сегодня · $score   /   Задачи · ${count.done} из ${count.total}",
+                    style = MaterialTheme.typography.titleMedium,
                 )
+                Text(rule, style = MaterialTheme.typography.bodySmall)
+            }
+            if (error && title.isBlank())
+                Text("Укажите название.", color = MaterialTheme.colorScheme.error)
         } else {
             SurfaceCard {
                 Text(original.title, style = MaterialTheme.typography.titleLarge)
                 Text("$score / ${original.max}", style = MaterialTheme.typography.headlineMedium)
                 Text("База дня · ${original.base}")
+                Text(rule, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Итог за сегодня предварительный, в пределах ${original.min}…${original.max}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text("Выполнено · ${count.done} из ${count.total}")
                 Text(
                     "Ниже ${original.low}% → −1   ·   От ${original.high}% → +1",
@@ -309,14 +339,32 @@ internal fun MeterPage(
                 Text("Удалить показатель", color = MaterialTheme.colorScheme.error)
             }
     }
-    if (choose)
-        FormPage("Связать задачи", { choose = false }, { choose = false }) {
+    if (discard)
+        AlertDialog(
+            onDismissRequest = { discard = false },
+            title = { Text("Выйти без сохранения?") },
+            confirmButton = { TextButton(onClick = close) { Text("Выйти") } },
+            dismissButton = { TextButton(onClick = { discard = false }) { Text("Остаться") } },
+        )
+    if (choose) {
+        var picked by rememberSaveable { mutableStateOf(ids) }
+        FormPage(
+            "Связать задачи",
+            { choose = false },
+            {
+                ids = picked
+                choose = false
+            },
+        ) {
             tasks
                 .filter { !it.archived }
                 .forEach { t ->
-                    SwitchRow(t.title, t.id in ids) { ids = if (it) ids + t.id else ids - t.id }
+                    SwitchRow(t.title, t.id in picked) {
+                        picked = if (it) picked + t.id else picked - t.id
+                    }
                 }
         }
+    }
     if (confirm)
         AlertDialog(
             onDismissRequest = { confirm = false },

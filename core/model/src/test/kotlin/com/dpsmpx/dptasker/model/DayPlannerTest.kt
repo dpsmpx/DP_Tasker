@@ -14,6 +14,71 @@ class DayPlannerTest {
         task("train", PlanRule(60, windows = listOf(Window(600, 660), Window(1080, 1140))))
 
     @Test
+    fun previouslySavedPlanHasNoImplicitOverrides() {
+        val legacy =
+            """{"day":"2026-01-01","blocks":[{"id":"a","start":600,"end":630,"locked":true}]}"""
+        assertEquals(emptySet<String>(), Schedule.decode(legacy).exceptions)
+    }
+
+    @Test
+    fun repeatTransferOnlyAddsMissingData() {
+        val raw =
+            """{"version":"2.0","tasks":[{"id":"a","text":"Run","history":{"2026-01-01":2},"linked_goals":["g"],"linked_params":["m"]}],"goals":[{"id":"g","name":"Goal"}],"parameters":[{"id":"m","name":"Health"}],"time_log":{"2026-01-01":{"Run":180}}}"""
+        val data = Pydroid.read(raw, today, ZoneOffset.UTC).backup
+        assertEquals(180L, data.marks.sumOf { it.seconds ?: 0L })
+        assertTrue(data.changesSince(data).empty)
+        val old =
+            data.copy(
+                goalLinks = emptyList(),
+                meters = listOf(data.meters.single().copy(taskIds = emptyList())),
+                marks = data.marks.take(1),
+            )
+        val delta = data.changesSince(old)
+        assertFalse(delta.empty)
+        assertEquals(2, delta.links)
+        assertTrue(delta.additions.tasks.isEmpty())
+        assertEquals(1, delta.additions.marks.size)
+    }
+
+    @Test
+    fun suggestsOneDayExceptionWithoutMovingOtherBlocks() {
+        val limited = training.copy(plan = PlanRule(60, windows = listOf(Window(600, 660))))
+        val draft =
+            DayPlanner.arrange(
+                listOf(meeting, limited),
+                today,
+                600,
+                780,
+                5,
+                busy = listOf(Window(635, 660)),
+            )
+        assertTrue(draft.missing.getValue("train").contains("meet"))
+        assertEquals(660, draft.alternatives.getValue("train").start)
+        assertTrue(
+            DayPlanner.arrange(
+                    listOf(meeting, limited.copy(time = LocalTime.of(11, 0))),
+                    today,
+                    600,
+                    780,
+                )
+                .alternatives
+                .isEmpty()
+        )
+    }
+
+    @Test
+    fun suggestionsRespectLockedTimeAndDependencies() {
+        val locked = task("lock", PlanRule(30))
+        val plan = Schedule(today, listOf(Block("lock", 660, 690, true)))
+        val option = task("a", PlanRule(55, after = "b", pause = 5))
+        val tasks =
+            listOf(locked, option, task("late", PlanRule(30)).copy(time = LocalTime.of(10, 15)))
+        assertEquals(listOf(option), availableNow(tasks, setOf("b"), today, 600, plan))
+        assertTrue(availableNow(tasks, setOf("b"), today, 601, plan).isEmpty())
+        assertTrue(availableNow(tasks, emptySet(), today, 600, plan).isEmpty())
+    }
+
+    @Test
     fun resolvesAlternativesAndPreservesDeadline() {
         val tasks =
             listOf(
@@ -121,7 +186,12 @@ class DayPlannerTest {
                             listOf("meet", "train"),
                         )
                     ),
-                schedule = Schedule(today, listOf(Block("meet", 600, 630, true))),
+                schedule =
+                    Schedule(
+                        today,
+                        listOf(Block("meet", 600, 630, true)),
+                        exceptions = setOf("meet"),
+                    ),
             )
         assertEquals(data, TaskBackupFormat.decode(TaskBackupFormat.encode(data, Instant.EPOCH)))
     }

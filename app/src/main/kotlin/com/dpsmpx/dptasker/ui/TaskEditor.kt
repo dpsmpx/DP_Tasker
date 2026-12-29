@@ -418,12 +418,17 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     if (addingSubtask && task != null) TaskEditor(null, today, onDismiss = { addingSubtask = false }, parentId = task.id, permanent = task.permanent)
     openSubtask?.let { sub -> TaskEditor(sub, today, onDismiss = { openSubtask = null }) }
     if (confirmDelete && task != null) {
-        val nested = TaskTree.descendants(all, task.id).size
+        val completeList by repository.allTasks.collectAsStateWithLifecycle(all)
+        val children = TaskTree.descendants(completeList, task.id)
+        val nested = children.size
+        val history by repository.marks.collectAsStateWithLifecycle(emptyList())
+        val losses = history.count { it.taskId == task.id || it.taskId in children }
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.tasks_delete_title)) },
             text = {
-                Text(if (nested == 0) task.title else task.title + "\n" + pluralStringResource(R.plurals.tasks_delete_subtasks, nested, nested))
+                Text((if (nested == 0) task.title else task.title + "\n" + pluralStringResource(R.plurals.tasks_delete_subtasks, nested, nested)) +
+                    "\nБудут удалены связи и отметки ($losses). Архив сохраняет историю.")
             },
             confirmButton = {
                 TextButton(onClick = {

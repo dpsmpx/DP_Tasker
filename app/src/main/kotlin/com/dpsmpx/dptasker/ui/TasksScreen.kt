@@ -102,25 +102,28 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
     var archive by rememberSaveable { mutableStateOf(false) }
     var timerTask by remember { mutableStateOf<Task?>(null) }
     val session by graph.repository.timer.collectAsStateWithLifecycle(null)
+    val counts = remember(marks,today) { marks.filter { it.onDay(today) }.groupingBy { it.taskId }.eachCount() }
+    val scope = rememberCoroutineScope()
     val found = own.filter { TaskTree.matches(it, query) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(tab), edgePadding = 0.dp) {
-                for (item in tabs) Tab(selected = tab == item, onClick = { chosenTab = item }, text = { Text(stringResource(item.title)) })
+                for (item in tabs) Tab(selected = tab == item, onClick = { chosenTab = item; query = "" }, text = { Text(stringResource(item.title)) })
             }
             run {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text(stringResource(R.string.tasks_search)) },
+                        placeholder = { Text("Поиск по всем задачам",maxLines=1,overflow=TextOverflow.Ellipsis) },
+                        trailingIcon = if (query.isEmpty()) null else { { IconButton(onClick={ query="" }) { Icon(AppIcons.Close,"Очистить поиск") } } },
                         leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    if (tab == TasksTab.ALL || tab == TasksTab.PERMANENT) {
-                        SortMenu(if (tab == TasksTab.ALL) allSort else permanentSort, advanced) { sort -> if (tab == TasksTab.ALL) allSort = sort else permanentSort = sort }
+                    if (query.isNotBlank() || tab == TasksTab.ALL || tab == TasksTab.PERMANENT) {
+                        SortMenu(if (tab != TasksTab.PERMANENT) allSort else permanentSort, advanced) { sort -> if (tab != TasksTab.PERMANENT) allSort = sort else permanentSort = sort }
                     }
                 }
             }
@@ -132,9 +135,19 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
             session?.let { active -> own.find { it.id == active.taskId }?.let { task ->
                 TimerStrip(task, active) { timerTask = task }
             } }
-            when (tab) {
+            if (query.isNotBlank()) {
+                val sort = if (tab == TasksTab.PERMANENT) permanentSort else allSort
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp,end=8.dp)) {
+                    item { GroupTitle(if (found.isEmpty()) "Ничего не найдено" else "Все типы · ${found.size}") }
+                    items(found.sortedWith(TaskTree.order(sort,last)),key={it.id}) { task ->
+                        TaskRow(task,0,emptyList(),false,byTask[task.id],now,today,snackbar,
+                            onToggle={},onDone={ markDone(context,scope,snackbar,task) },
+                            onOpen={ editing=task }, todayCount=counts[task.id] ?: 0)
+                    }
+                }
+            } else when (tab) {
                 TasksTab.ALL -> AllTab(found, query, allSort, last, byTask, now, today, snackbar) { editing = it }
-                TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, permanentSort, last, byTask, now, today, snackbar) { editing = it }
+                TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, counts, permanentSort, last, byTask, now, today, snackbar) { editing = it }
                 TasksTab.CALENDAR -> CalendarTab(found, now, today, snackbar, onPlan) { editing = it }
                 TasksTab.BOARD -> BoardTab(found.filter { !it.done }, last, now, today) { editing = it }
             }
@@ -143,7 +156,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
             Icon(AppIcons.Add, contentDescription = stringResource(R.string.tasks_new))
         }
     }
-    if (random) RandomPicker(own, marks.filter { it.onDay(today) }.map { it.taskId }.toSet(), { random=false }) {
+    if (random) RandomPicker(own, marks.filter { it.onDay(today) }.map { it.taskId }.toSet(), { editing = it }, { random=false }) {
         timerTask=it; random=false
     }
     if (archive) ArchivePage { archive=false }
@@ -273,6 +286,7 @@ private fun AllTab(
 @Composable
 private fun PermanentTab(
     tasks: List<Task>,
+    counts: Map<String,Int>,
     sort: TaskSort,
     last: Map<String, Long>,
     stats: Map<String, TaskStats>,
@@ -302,46 +316,32 @@ private fun PermanentTab(
                 onToggle = { collapsed = if (task.id in collapsed) collapsed - task.id else collapsed + task.id },
                 onDone = { markDone(context, scope, snackbar, task) },
                 onOpen = { onOpen(task) },
+                todayCount = counts[task.id] ?: 0,
             )
         }
     }
 }
 
-/**
- * «Доска» (выбор автора — сложность и срочность): колонки «Высокая», «Средняя»,
- * «Низкая» по выбранному признаку; без оценки — ниже.
- */
 @Composable
 private fun BoardTab(tasks: List<Task>, last: Map<String, Long>, now: Long, today: LocalDate, onOpen: (Task) -> Unit) {
-    val context = LocalContext.current
-    var byUrgency by rememberSaveable { mutableStateOf(true) }
-    val level = { task: Task -> if (byUrgency) task.urgency else task.difficulty }
-    val order = TaskTree.order(TaskSort.ELAPSED, last)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 96.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(8.dp)) {
-            FilterChip(selected = byUrgency, onClick = { byUrgency = true }, label = { Text(stringResource(R.string.tasks_urgency)) })
-            FilterChip(selected = !byUrgency, onClick = { byUrgency = false }, label = { Text(stringResource(R.string.tasks_difficulty)) })
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            for (column in listOf(TaskLevel.HIGH, TaskLevel.MEDIUM, TaskLevel.LOW)) {
-                Column(
-                    Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(stringResource(levelName(column)), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(4.dp))
-                    for (task in tasks.filter { level(it) == column }.sortedWith(order)) BoardCard(task, last[task.id], now, today) { onOpen(task) }
-                }
+    var criterion by rememberSaveable { mutableStateOf(0) }
+    var selected by rememberSaveable { mutableStateOf<TaskLevel?>(null) }
+    val groups = tasks.groupBy { if (criterion == 0) it.urgency else it.difficulty }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Modes(listOf("Срочность","Сложность"),criterion) { criterion=it; selected=null }
+        val group = selected
+        if (group == null) {
+            for (key in TaskLevel.entries.reversed()) {
+                val rows = groups[key].orEmpty()
+                OptionRow("${stringResource(levelName(key))} · ${rows.size}",
+                    rows.take(2).joinToString(" · ") { if (it.title.length > 30) it.title.take(29) + "…" else it.title }) { selected=key }
             }
-        }
-        val unrated = tasks.filter { level(it) == TaskLevel.NONE }.sortedWith(order)
-        if (unrated.isNotEmpty()) {
-            GroupTitle(stringResource(R.string.tasks_level_none))
-            for (task in unrated) {
-                Text(
-                    task.title + (boardNote(context, task, last[task.id], now, today)?.let { " · $it" } ?: ""),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.fillMaxWidth().clickable { onOpen(task) }.padding(horizontal = 8.dp, vertical = 8.dp),
-                )
+        } else {
+            TextButton(onClick = { selected = null }) { Text("‹ Все группы   /   " + stringResource(levelName(group))) }
+            val rows = groups[group].orEmpty().sortedWith(TaskTree.order(TaskSort.DUE,last))
+            LazyColumn(contentPadding = PaddingValues(bottom=96.dp)) {
+                if (rows.isEmpty()) item { Text("В группе пока нет задач.") }
+                items(rows,key={it.id}) { t -> BoardCard(t,last[t.id],now,today) { onOpen(t) } }
             }
         }
     }
@@ -388,6 +388,7 @@ internal fun TaskRow(
     onToggle: () -> Unit,
     onDone: () -> Unit,
     onOpen: () -> Unit,
+    todayCount: Int? = null,
 ) {
     var measuring by remember { mutableStateOf(false) }
     if (measuring) TimerPage(task, snackbar) { measuring = false }
@@ -442,7 +443,7 @@ internal fun TaskRow(
                         stats.average?.let { stringResource(R.string.tasks_usually, elapsedText(context, it)) },
                     ).joinToString(" · ")
                 }
-                Text(ago, style = MaterialTheme.typography.bodySmall, color = if (late) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary)
+                Text((if (task.permanent && todayCount != null) "Сегодня · $todayCount  ·  " else "") + ago, style = MaterialTheme.typography.bodySmall, color = if (late) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary)
             }
             val details = listOfNotNull(
                 task.date?.let { dueText(context, it, task.time, today) },

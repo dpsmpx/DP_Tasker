@@ -89,6 +89,7 @@ internal fun OptionRow(
     label: String,
     value: String = "",
     icon: ImageVector? = null,
+    expanded: Boolean = false,
     click: () -> Unit,
 ) {
     Row(
@@ -109,7 +110,7 @@ internal fun OptionRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
         }
-        Icon(AppIcons.ExpandRight, null, tint = MaterialTheme.colorScheme.outline)
+        Icon(if (expanded) AppIcons.ExpandMore else AppIcons.ExpandRight, null, tint = MaterialTheme.colorScheme.outline)
     }
 }
 
@@ -284,7 +285,29 @@ internal fun LinkEditor(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(key in current, null)
-                Text(name, Modifier.padding(start = 12.dp))
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(name)
+                    val hint =
+                        if (mode == 0)
+                            goals
+                                .first { it.id == key }
+                                .let { g ->
+                                    when {
+                                        g.daily -> "На день"
+                                        g.target > 0 -> "Счётчик · ${g.progress} из ${g.target}"
+                                        else -> "По шагам"
+                                    }
+                                }
+                        else
+                            meters
+                                .first { it.id == key }
+                                .let { "База · ${it.base}    Пороги · ${it.low}% и ${it.high}%" }
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

@@ -6,6 +6,45 @@ import kotlin.math.roundToInt
 
 data class Transfer(val backup: TaskBackup, val warnings: List<String>)
 
+/**
+ * Compare stable identifiers only. Local edits and locally added links survive a repeat transfer.
+ */
+data class ImportChanges(val additions: TaskBackup, val meterLinks: List<Pair<String, String>>) {
+    val links
+        get() = additions.goalLinks.size + meterLinks.size
+
+    val empty
+        get() =
+            additions.run {
+                tasks.isEmpty() &&
+                    goals.isEmpty() &&
+                    marks.isEmpty() &&
+                    meters.isEmpty() &&
+                    links == 0
+            }
+}
+
+fun TaskBackup.changesSince(current: TaskBackup): ImportChanges {
+    val taskIds = current.tasks.mapTo(hashSetOf()) { it.id }
+    val goalIds = current.goals.mapTo(hashSetOf()) { it.id }
+    val existing = current.meters.associate { it.id to it.taskIds.toSet() }
+    val events = current.marks.mapTo(hashSetOf()) { it.id }
+    val pairs = current.goalLinks.toSet()
+    return ImportChanges(
+        TaskBackup(
+            tasks.filterNot { it.id in taskIds },
+            marks.filterNot { it.id in events },
+            goals.filterNot { it.id in goalIds },
+            goalLinks.filterNot { it in pairs },
+            meters = meters.filterNot { it.id in existing },
+        ),
+        meters.flatMap { m ->
+            val linked = existing[m.id].orEmpty()
+            m.taskIds.filterNot { it in linked }.map { it to m.id }
+        },
+    )
+}
+
 /** Both console formats store daily totals twice. Import the residual, never the sum. */
 object Pydroid {
     private fun key(text: String) = "pyd-" + UUID.nameUUIDFromBytes(text.toByteArray())
@@ -56,6 +95,7 @@ object Pydroid {
         val marks = mutableListOf<TaskMark>()
         val known = mutableMapOf<Pair<String, LocalDate>, Int>()
         val knownTime = mutableMapOf<Pair<String, LocalDate>, Long>()
+        val unique = mutableMapOf<Pair<String, LocalDate>, Int>()
         fun emit(id: String, title: String, day: LocalDate, n: Int, secs: Long) {
             require(n in 0..50000 && n + marks.size <= 50000 && secs >= 0) {
                 "Недопустимый размер истории"
@@ -94,6 +134,7 @@ object Pydroid {
                 val n = integer(history[date])
                 val seconds = integer(times[date]).toLong()
                 if (n == 0 && seconds > 0) warnings.add("Есть время без отметки · $name")
+                if (n > 0) unique[k] = if (k in unique) -1 else marks.size
                 emit(id, name, k.second, n, seconds)
                 known[k] = (known[k] ?: 0) + n
                 knownTime[k] = (knownTime[k] ?: 0) + seconds
@@ -116,7 +157,16 @@ object Pydroid {
                 val count = integer(sums[title]) - (known[k] ?: 0)
                 val secs = integer(times[title]).toLong() - (knownTime[k] ?: 0)
                 if (count <= 0) {
-                    if (secs > 0 || count < 0) warnings.add("Сверьте сводку · $day · $name")
+                    val index = unique[k] ?: -1
+                    if (
+                        secs > 0 &&
+                            index >= 0 &&
+                            knownTime[k] == 0L &&
+                            (count == 0 || title !in sums)
+                    ) {
+                        marks[index] = marks[index].copy(seconds = secs)
+                    } else if (secs > 0 || (count < 0 && title in sums))
+                        warnings.add("Сверьте сводку · $day · $name")
                     continue
                 }
                 val id = key("archive/$name")

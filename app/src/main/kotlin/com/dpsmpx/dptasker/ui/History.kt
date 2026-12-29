@@ -179,48 +179,40 @@ internal fun ArchivePage(close: () -> Unit) {
 internal fun RandomPicker(
     tasks: List<Task>,
     done: Set<String>,
+    edit: (Task) -> Unit,
     close: () -> Unit,
     select: (Task) -> Unit,
 ) {
     val today = rememberToday()
-    val now = LocalTime.now().toSecondOfDay() / 60
-    val completed = done + tasks.filter { it.done }.map { it.id }
+    val now =
+        Instant.ofEpochMilli(rememberNowMillis(60000))
+            .atZone(ZoneId.systemDefault())
+            .toLocalTime()
+            .toSecondOfDay() / 60
     val schedule by
         TaskerApp.graph(LocalContext.current).repository.schedule.collectAsStateWithLifecycle(null)
-    val todayPlan = schedule?.takeIf { it.date == today }
-    val busy =
-        todayPlan?.busy.orEmpty() +
-            tasks
-                .filter {
-                    !it.done &&
-                        !it.archived &&
-                        (it.date == null || it.date!! <= today) &&
-                        it.id !in completed
-                }
-                .mapNotNull { t ->
-                    t.plan?.let { p -> p.fixed?.let { Window(it, it + p.minutes) } }
-                }
-    val next = busy.filter { it.end > now }.minOfOrNull { it.start } ?: 1440
-    val candidates =
-        tasks.filter { t ->
-            val p = t.plan
-            now < next &&
-                t.id !in completed &&
-                !t.done &&
-                !t.archived &&
-                (t.date == null || t.date!! <= today) &&
-                p?.fixed == null &&
-                (p?.after == null || p.after in completed) &&
-                (p == null ||
-                    (now + p.minutes <= next &&
-                        (p.windows.isEmpty() ||
-                            p.windows.any { it.start <= now && it.end >= now + p.minutes })))
-        }
+    val candidates = availableNow(tasks, done, today, now, schedule)
     var selected by remember(candidates) { mutableStateOf(candidates.randomOrNull()) }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Случайная задача") },
-        text = { Text(selected?.title ?: "Нет доступных дел без фиксированного начала.") },
+        text = {
+            val task = selected
+            if (task == null) Text("Сейчас нет подходящих задач.")
+            else
+                Column {
+                    Text(task.title, style = MaterialTheme.typography.titleMedium)
+                    Text(task.plan?.summary() ?: "Без оценки времени")
+                    TextButton(
+                        onClick = {
+                            close()
+                            edit(task)
+                        }
+                    ) {
+                        Text("Открыть задачу")
+                    }
+                }
+        },
         confirmButton = {
             selected?.let { t -> Button(onClick = { select(t) }) { Text("Таймер") } }
         },

@@ -27,8 +27,8 @@ class TaskReceiver : BroadcastReceiver() {
                             ACTION_NUDGE -> graph.repository.onTaskNudge(id)?.let { (task, stats) -> graph.notifier.taskNudge(task, stats) }
                             ACTION_DONE -> {
                                 val before = graph.repository.task(id)
-                                val mark = graph.repository.completeTask(id)
-                                graph.notifier.cancelTaskReminder(id)
+                                val token = intent.getStringExtra(EXTRA_COMPLETION)
+                                val mark = graph.repository.completeTask(id, delivery = token)
                                 if (before != null && mark != null) graph.notifier.doneWithUndo(before, mark.id)
                             }
                             ACTION_TEST -> graph.notifier.testReminder()
@@ -67,6 +67,7 @@ class TaskReceiver : BroadcastReceiver() {
         const val ACTION_MORNING = "com.dpsmpx.dptasker.MORNING"
         const val EXTRA_ID = "id"
         const val ACTION_UNDO = "com.dpsmpx.dptasker.UNDO"
+        const val EXTRA_COMPLETION = "completion"
         const val EXTRA_MARK = "mark"
         const val ACTION_TEST = "com.dpsmpx.dptasker.TEST"
         const val EXTRA_DAY = "day"
