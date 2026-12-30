@@ -1,9 +1,17 @@
 """Private host-side SQLite fixtures for check-android-update.sh."""
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+
+
+PLAN = (
+    '{"day":"2032-02-29","blocks":[{"id":"b","start":1320,"end":1800,"locked":true}],'
+    '"busy":[[480,540]],"excluded":["a"],"exceptions":["b"],"hours":{"start":360,"end":360,"gap":5}}'
+)
+PLAN_DAY = (date(2032, 2, 29) - date(1970, 1, 1)).days
 
 
 def seed(directory):
@@ -45,8 +53,12 @@ def seed(directory):
             BEGIN;
             UPDATE task SET done=1,doneAt=10000 WHERE id='a';
             INSERT INTO task_mark VALUES ('m','a',10000,60,NULL,NULL,NULL,NULL);
-            COMMIT;
         """)
+        db.execute("INSERT INTO day_plan(id,value) VALUES(1,?)", (PLAN,))
+        db.execute("UPDATE task SET plan=? WHERE id='b'", (
+            '{"minutes":480,"required":true,"windows":[[1320,1800]],"pause":0}',
+        ))
+        db.commit()
         # A committed WAL frame is not yet reflected in the main file. SHM is recreated by SQLite.
         for name in ('tasker.db', 'tasker.db-wal'):
             data = (Path(work) / name).read_bytes()
@@ -57,14 +69,15 @@ def seed(directory):
 def verify(directory):
     with closing(sqlite3.connect(directory / 'private-tasker.db')) as db:
         assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
-        assert db.execute('PRAGMA user_version').fetchone() == (4,)
+        assert db.execute('PRAGMA user_version').fetchone() == (5,)
+        assert db.execute('SELECT day,value FROM day_plan').fetchall() == [(PLAN_DAY, PLAN)]
         assert db.execute('SELECT id,title,note,parentId,done,completionId FROM task ORDER BY id').fetchall() == [
             ('a', 'Отчёт', 'Сохранить', None, 1, 'm'), ('b', 'Дочерняя', '', 'a', 0, None)]
         assert db.execute('SELECT id,taskId,at,seconds FROM task_mark').fetchall() == [('m', 'a', 10000, 60)]
         assert db.execute('SELECT id,progress FROM goal').fetchall() == [('g', 3)]
         assert db.execute('SELECT taskId,goalId FROM goal_link').fetchall() == [('a', 'g')]
         assert db.execute('SELECT taskId,elapsed FROM timer').fetchall() == [('b', 5730)]
-    print('Room 3 → 4, WAL, history, links and paused timer verified.')
+    print('Room 3 → 4 → 5, WAL, dated plan, history, links and paused timer verified.')
 
 
 if __name__ == '__main__':

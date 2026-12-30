@@ -23,6 +23,7 @@ interface SchedulePlanner {
         completed: Set<String> = emptySet(),
         limit: Int = 12_000,
         previous: List<Block> = emptyList(),
+        predecessorEnds: Map<String, Int> = emptyMap(),
     ): Draft
 }
 
@@ -44,6 +45,7 @@ object DayPlanner : SchedulePlanner {
         completed: Set<String>,
         limit: Int,
         previous: List<Block>,
+        predecessorEnds: Map<String, Int>,
     ): Draft {
         require(from in 0..2880 && until in 1..2880 && gap in 0..1440)
         val candidates =
@@ -127,7 +129,7 @@ object DayPlanner : SchedulePlanner {
             val fixed = lock?.start ?: r.fixed
             if (r.fixed != null && fixed != r.fixed) return emptyList()
             if (lock != null && lock.end - lock.start != r.minutes) return emptyList()
-            val start = maxOf(from, if (prev == null) 0 else prev.end + pause(prev.id))
+            val start = maxOf(from, if (prev == null) predecessorEnds[r.after] ?: 0 else prev.end + pause(prev.id))
             val end = deadline(t)
             val points = sortedSetOf<Int>()
             fun gapOptions(a: Int, b: Int) {

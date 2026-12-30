@@ -26,7 +26,7 @@ data class TaskBackup(
     val goalLinks: List<GoalLinkBackup> = emptyList(),
     val settings: Map<String, String> = emptyMap(),
     val meters: List<Meter> = emptyList(),
-    val schedule: Schedule? = null,
+    val schedules: List<Schedule> = emptyList(),
 )
 
 class BackupException(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -62,7 +62,7 @@ object TaskBackupFormat {
     const val MIME = "application/json"
     const val MAX_BYTES = 64 * 1024 * 1024
     private const val MAX_ROWS = 250_000
-    private val rows = setOf("tasks", "taskMarks", "goals", "meters", "goalLinks")
+    private val rows = setOf("tasks", "taskMarks", "goals", "meters", "goalLinks", "schedules")
 
     fun fileName(date: LocalDate): String = "dp-tasker-$date.json"
 
@@ -103,8 +103,11 @@ object TaskBackupFormat {
     /** Stream UTF-8 directly to the document. The caller owns the stream. */
     fun write(backup: TaskBackup, exportedAt: Instant, output: OutputStream) {
         val count = backup.tasks.size.toLong() + backup.marks.size + backup.goals.size +
-            backup.meters.size + backup.goalLinks.size
+            backup.meters.size + backup.goalLinks.size + backup.schedules.size
         require(count <= MAX_ROWS) { "Слишком много записей в копии" }
+        require(backup.schedules.mapTo(hashSetOf()) { it.date }.size == backup.schedules.size) {
+            "В копии несколько планов на одну дату"
+        }
         val limited = object : OutputStream() {
             private var remaining = MAX_BYTES
 
@@ -134,7 +137,7 @@ object TaskBackupFormat {
                         linkedMapOf("id" to g.id, "title" to g.title, "deadline" to g.deadline, "createdAt" to g.createdAt, "target" to g.target, "progress" to g.progress, "daily" to g.daily)
                     },
                     "settings" to backup.settings,
-                    "schedule" to backup.schedule?.encode(),
+                    "schedules" to backup.schedules.asSequence().map { it.encode() },
                     "meters" to backup.meters.asSequence().map { m ->
                         mapOf("id" to m.id,"title" to m.title,"base" to m.base,"min" to m.min,"max" to m.max,
                             "low" to m.low,"high" to m.high,"day" to m.day,"tasks" to m.taskIds)
@@ -174,6 +177,13 @@ object TaskBackupFormat {
         val goals = mutableListOf<GoalBackup>()
         val meters = mutableListOf<Meter>()
         val links = mutableListOf<GoalLinkBackup>()
+        val schedules = mutableListOf<Schedule>()
+        val dates = hashSetOf<LocalDate>()
+        fun addSchedule(text: String) {
+            val plan = Schedule.decode(text)
+            require(dates.add(plan.date)) { "В копии несколько планов на одну дату" }
+            schedules += plan
+        }
         val ids = mutableMapOf<String, MutableSet<String>>()
         val legacy = mutableMapOf<String, Int>()
         var count = 0
@@ -181,6 +191,11 @@ object TaskBackupFormat {
         return try {
             val root = Json.parse(inputReader, rows) { field, row ->
                 require(++count <= MAX_ROWS) { "Слишком много записей в копии" }
+                if (field == "schedules") {
+                    require(row is String) { "Ожидался план дня" }
+                    addSchedule(row)
+                    return@parse
+                }
                 require(row is Map<*, *>) { "Ожидался объект в $field" }
                 val it = Obj(row, field)
                 if (field != "goalLinks") {
@@ -219,6 +234,8 @@ object TaskBackupFormat {
             if (root !is Map<*, *> || root["app"] != APP)
                 throw BackupException(BackupException.Reason.NOT_BACKUP, "чужой файл")
             require(rows.all { root[it] == null || root[it] is List<*> })
+            // A pre-0.14 backup contains only one plan, stored as an encoded JSON string.
+            Obj(root, "").stringOrNull("schedule")?.let(::addSchedule)
             // Older backups omitted completionId. An explicit null in a newer file means
             // that the closing mark is gone, even if a manual entry has the same timestamp.
             if (legacy.isNotEmpty()) {
@@ -233,7 +250,7 @@ object TaskBackupFormat {
             }
             TaskBackup(tasks,marks,goals,links,
                 settings = (root["settings"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }.orEmpty(),
-                schedule = Obj(root,"").stringOrNull("schedule")?.let(Schedule::decode),
+                schedules = schedules,
                 meters = meters,
             )
         } catch (e: RuntimeException) {

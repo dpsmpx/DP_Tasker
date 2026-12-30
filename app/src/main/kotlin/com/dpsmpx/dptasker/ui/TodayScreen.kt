@@ -54,7 +54,13 @@ import kotlinx.coroutines.launch
 /** Главный экран: только то, что требует внимания сегодня. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
+fun TodayScreen(
+    snackbar: SnackbarHostState,
+    mode: Int,
+    planDate: LocalDate,
+    chooseDate: (LocalDate) -> Unit,
+    onMode: (Int) -> Unit,
+) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     val scope = rememberCoroutineScope()
@@ -119,11 +125,12 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
     val session by graph.repository.timer.collectAsStateWithLifecycle(null)
     val remaining = due.count { it.id !in doneToday }
     Column(Modifier.fillMaxSize().imePadding()) {
-        DayHeader(today, doneToday.size, remaining + doneToday.size, prefs.showHeader) { journal = true }
+        if (mode == 0) DayHeader(today, doneToday.size, remaining + doneToday.size, prefs.showHeader) { journal = true }
         Modes(listOf("Список", "План"), mode, onMode)
         if (mode == 1) {
-            dock.SaveableStateProvider("plan-$today") {
-                DayPlanScreen(tasks, marks, today, schedule, snackbar, { editing = it }, { timer = it })
+            dock.SaveableStateProvider("plan") {
+                PlanCalendar(tasks, marks, today, planDate, chooseDate, snackbar,
+                    { creating = true }, { editing = it }, { timer = it })
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -171,14 +178,10 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
         }
     }
     moving?.let { task ->
-        val utc = java.time.ZoneOffset.UTC
-        val picker = rememberDatePickerState(initialSelectedDateMillis = today.atStartOfDay(utc).toInstant().toEpochMilli())
-        DatePickerDialog(onDismissRequest = { moving = null }, confirmButton = {
-            TextButton(onClick = {
-                picker.selectedDateMillis?.let { postpone(task, Instant.ofEpochMilli(it).atZone(utc).toLocalDate()) }
-                moving = null
-            }, enabled = picker.selectedDateMillis != null) { Text("Перенести") }
-        }, dismissButton = { TextButton(onClick = { moving = null }) { Text("Отмена") } }) { DatePicker(picker) }
+        PlanDatePicker(today, { moving = null }) {
+            postpone(task, it)
+            moving = null
+        }
     }
     val moreMessages = remember { SnackbarHostState() }
     if (extra) FormPage("Ещё на сегодня", { extra = false }, snackbar = moreMessages) {
@@ -200,7 +203,8 @@ fun TodayScreen(snackbar: SnackbarHostState, mode: Int, onMode: (Int) -> Unit) {
         JournalRows(tasks, marks.filter { it.onDay(today) })
     }
     timer?.let { t -> TimerPage(t, if (extra) moreMessages else snackbar) { timer = null } }
-    if (creating) TaskEditor(null, today, onDismiss = { creating = false })
+    if (creating) TaskEditor(null, today, onDismiss = { creating = false },
+        initialDate = if (mode == 1) planDate else today, forPlan = mode == 1)
     editing?.let { task -> TaskEditor(task, today, onDismiss = { editing = null }) }
 }
 

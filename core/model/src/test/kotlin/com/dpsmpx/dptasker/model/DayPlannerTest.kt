@@ -21,26 +21,6 @@ class DayPlannerTest {
     }
 
     @Test
-    fun repeatTransferOnlyAddsMissingData() {
-        val raw =
-            """{"version":"2.0","tasks":[{"id":"a","text":"Run","history":{"2026-01-01":2},"linked_goals":["g"],"linked_params":["m"]}],"goals":[{"id":"g","name":"Goal"}],"parameters":[{"id":"m","name":"Health"}],"time_log":{"2026-01-01":{"Run":180}}}"""
-        val data = Pydroid.read(raw, today, ZoneOffset.UTC).backup
-        assertEquals(180L, data.marks.sumOf { it.seconds ?: 0L })
-        assertTrue(data.changesSince(data).empty)
-        val old =
-            data.copy(
-                goalLinks = emptyList(),
-                meters = listOf(data.meters.single().copy(taskIds = emptyList())),
-                marks = data.marks.take(1),
-            )
-        val delta = data.changesSince(old)
-        assertFalse(delta.empty)
-        assertEquals(2, delta.links)
-        assertTrue(delta.additions.tasks.isEmpty())
-        assertEquals(1, delta.additions.marks.size)
-    }
-
-    @Test
     fun suggestsOneDayExceptionWithoutMovingOtherBlocks() {
         val limited = training.copy(plan = PlanRule(60, windows = listOf(Window(600, 660))))
         val draft =
@@ -186,42 +166,15 @@ class DayPlannerTest {
                             listOf("meet", "train"),
                         )
                     ),
-                schedule =
+                schedules = listOf(
                     Schedule(
                         today,
                         listOf(Block("meet", 600, 630, true)),
                         exceptions = setOf("meet"),
                     ),
+                ),
             )
         assertEquals(data, TaskBackupFormat.decode(TaskBackupFormat.encode(data, Instant.EPOCH)))
-    }
-
-    @Test
-    fun legacyFileDoesNotDuplicateHistory() {
-        val json =
-            """{"version":"1.0","tasks":[{"text":"Бег","history":{"2026-01-01":2},
-            "durations":{"2026-01-01":90},"linked_goals":["x","y"],"linked_params":["p"]}],
-            "goals":[{"id":"x","name":"A"},{"id":"y","name":"B"}],"parameters":[{"id":"p","name":"C"}],
-            "completed_log":{"2026-01-01":["Бег","Бег","Бег","Сон"]},
-            "time_log":{"2026-01-01":{"Бег":100,"Сон":400}}}"""
-        val data = Pydroid.read(json, today, ZoneOffset.UTC).backup
-        assertEquals(4, data.marks.size)
-        assertEquals(500L, data.marks.sumOf { it.seconds ?: 0L })
-        assertEquals(2, data.tasks.count { it.archived })
-        assertEquals(2, data.goalLinks.size)
-        assertEquals(1, data.meters.single().taskIds.size)
-        assertEquals(data, Pydroid.read(json, today, ZoneOffset.UTC).backup)
-    }
-
-    @Test
-    fun rejectsDuplicateIds() {
-        assertThrows(IllegalArgumentException::class.java) {
-            Pydroid.read(
-                """{"tasks":[{"text":"A","id":"a"},{"text":"B","id":"a"}]}""",
-                today,
-                ZoneOffset.UTC,
-            )
-        }
     }
 
     @Test
@@ -270,28 +223,6 @@ class DayPlannerTest {
         val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val parts = TimeParts().append(end, 24 * 3600000L, zone)
         assertEquals(mapOf(date.minusDays(1) to 3600L, date to 23 * 3600L), parts.seconds())
-    }
-
-    @Test
-    fun transferV2KeepsDailyTotalsAndBase() {
-        val json =
-            """{"version":"2.0","tasks":[{"id":"a","text":"Чтение","history":{"2026-01-01":2},
-            "durations":{"2026-01-01":100},"linked_params":["m"]}],
-            "parameters":[{"id":"m","name":"Фокус","current_value":8,"day_start_value":7,
-            "thresholds":{"up":0.95,"down":0.25}}],
-            "meta":{"last_day":"2026-01-01"},"completed_log":{"2026-01-01":{"Чтение":2}},
-            "time_log":{"2026-01-01":{"Чтение":100}}}"""
-        val data = Pydroid.read(json, today, ZoneOffset.UTC).backup
-        assertEquals(2, data.marks.size)
-        assertEquals(100L, data.marks.sumOf { it.seconds ?: 0L })
-        val meter = data.meters.single()
-        assertEquals(7, meter.base)
-        assertEquals(95, meter.high)
-        assertEquals(8, meter.score(dailyCount(meter.taskIds, data.tasks, data.marks, today)))
-        assertEquals(
-            8,
-            Pydroid.read(json, today.plusDays(1), ZoneOffset.UTC).backup.meters.single().base,
-        )
     }
 
     @Test

@@ -23,12 +23,19 @@ import com.dpsmpx.dptasker.platform.Scheduler
 import com.dpsmpx.dptasker.platform.Settings
 import com.dpsmpx.dptasker.platform.TaskCalendar
 import com.dpsmpx.dptasker.platform.validDigestHour
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -49,9 +56,91 @@ class TaskRepository(
     val allTasks = dao.tasks().map { list -> list.map { it.toModel() } }
     val tasks = allTasks.map { list -> list.filterNot { it.archived } }
     val timer = dao.timer()
-    val schedule = dao.schedule().map { row -> row?.let { Schedule.decode(it.value) } }
+    fun plannedDays(from: LocalDate, to: LocalDate): Flow<Set<LocalDate>> =
+        dao.plannedDays(from.toEpochDay(), to.toEpochDay())
+            .distinctUntilChanged()
+            .map { days -> days.mapTo(linkedSetOf(), LocalDate::ofEpochDay) }
+            .flowOn(Dispatchers.Default)
 
-    suspend fun applyPlan(plan: Schedule) = locked { dao.setPlan(SavedDay(plan.encode())) }
+    private fun List<SavedDay>.window(day: Long): PlanWindow {
+        fun on(key: Long) = firstOrNull { it.day == key }?.schedule()
+        return PlanWindow(on(day - 1), on(day), on(day + 1))
+    }
+
+    fun plansAround(date: LocalDate): Flow<PlanWindow> {
+        val day = date.toEpochDay()
+        return dao.observePlans(day - 1, day + 1)
+            .distinctUntilChanged()
+            .map { it.window(day) }
+            .flowOn(Dispatchers.Default)
+    }
+
+    suspend fun planWindow(date: LocalDate): PlanWindow {
+        val day = date.toEpochDay()
+        return dao.plans(day - 1, day + 1).window(day)
+    }
+
+    private fun Schedule.row() = SavedDay(date.toEpochDay(), encode())
+
+    /** Compare both neighbours as well. A changed overnight block invalidates the preview. */
+    suspend fun applyPlan(
+        plan: Schedule,
+        expected: PlanWindow,
+        expectedTasks: List<Task>? = null,
+    ): Boolean = locked {
+        val saved = plan.forStorage(expected, expectedTasks)
+        val revisions = expectedTasks?.associate { it.id to it.revision }
+        db.withTransaction {
+            if (planWindow(plan.date) != expected) return@withTransaction false
+            // A task can be archived, completed or edited while the preview is open.
+            for (ids in saved.blocks.filter { it.carriedFrom == null }.map { it.id }.chunked(PLAN_PAGE_SIZE)) {
+                val current = dao.planTaskRevisions(ids)
+                if (current.size != ids.size) return@withTransaction false
+                if (revisions != null && current.any { revisions[it.id] != it.revision })
+                    return@withTransaction false
+            }
+            dao.setPlan(saved.row())
+            true
+        }
+    }
+
+    suspend fun clearPlan(date: LocalDate, expected: PlanWindow): Boolean = locked {
+        db.withTransaction {
+            if (planWindow(date) != expected) return@withTransaction false
+            dao.clearPlan(date.toEpochDay())
+            true
+        }
+    }
+
+    /** Keyset pagination, independent of gaps between dates and of the size of the archive. */
+    private suspend fun visitPlans(from: Long, visit: suspend (SavedDay) -> Boolean) {
+        var first = from
+        while (true) {
+            val rows = dao.planPage(first, PLAN_PAGE_SIZE)
+            for (row in rows) if (!visit(row)) return
+            if (rows.size < PLAN_PAGE_SIZE) return
+            first = rows.last().day + 1
+        }
+    }
+
+    suspend fun plannedOnce(from: LocalDate, earliest: Map<String, LocalDate?>): Map<String, LocalDate> {
+        if (earliest.isEmpty()) return emptyMap()
+        return withContext(Dispatchers.Default) {
+            val found = mutableMapOf<String, LocalDate>()
+            val first = maxOf(from, earliest.values.minOf { it ?: from })
+            visitPlans(first.toEpochDay()) { row ->
+                val schedule = row.schedule()
+                for (block in schedule.blocks) {
+                    if (block.carriedFrom != null || block.id !in earliest) continue
+                    // A slot predating a moved task must not reserve it on its new date.
+                    if (schedule.date < (earliest[block.id] ?: from)) continue
+                    found.putIfAbsent(block.id, schedule.date)
+                }
+                found.size < earliest.size
+            }
+            found
+        }
+    }
 
     suspend fun archive(id: String, archived: Boolean) = locked {
         val task = dao.task(id)?.toModel() ?: return@locked
@@ -133,6 +222,11 @@ class TaskRepository(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val schedule: Flow<Schedule?> = clock.map { it.toLocalDate() }
+        .distinctUntilChanged()
+        .flatMapLatest { date -> plansAround(date).map { it.effective(date) } }
+
     val widgetAgenda = kotlinx.coroutines.flow.combine(tasks, schedule, marks, clock) { items, plan, history, time ->
         val day = time.toLocalDate()
         fun done(date: LocalDate) = history.filter { it.onDay(date) }.mapTo(hashSetOf()) { it.taskId }
@@ -183,44 +277,25 @@ class TaskRepository(
 
     suspend fun exportAll(): TaskBackup = locked { snapshot() }
 
-    suspend fun importPydroid(incoming: TaskBackup, expected: ImportChanges): ImportChanges = locked {
-        val current = snapshot()
-        val changes = incoming.changesSince(current, expected.includeAmbiguous)
-        check(changes == expected) { "Данные изменились. Повторите проверку переноса." }
-        if (changes.empty) return@locked changes
-        val data = changes.additions
-        val tmp = java.io.File(context.noBackupFilesDir, "before-pydroid.tmp")
-        try {
-            tmp.outputStream().use { TaskBackupFormat.write(current, Instant.now(), it) }
-            check(tmp.renameTo(java.io.File(context.noBackupFilesDir, "before-pydroid.json")))
-            java.io.File(context.filesDir, "before-pydroid.json").delete()
-            java.io.File(context.filesDir, "before-pydroid.tmp").delete()
-        } finally {
-            tmp.delete()
+    private suspend fun snapshot(): TaskBackup {
+        val schedules = mutableListOf<Schedule>()
+        // Reject oversize exports while paging, before building the full object graph.
+        var remaining = TaskBackupFormat.MAX_BYTES
+        visitPlans(LocalDate.MIN.toEpochDay()) { row ->
+            remaining -= row.value.toByteArray().size
+            require(remaining >= 0) { "Копия больше 64 МиБ" }
+            schedules.add(row.schedule())
         }
-        db.withTransaction {
-            for (t in data.tasks) dao.upsertTask(t.toEntity())
-            for (m in data.marks) dao.upsertMark(m.toEntity())
-            for (m in changes.updatedMarks) dao.upsertMark(m.toEntity())
-            for (g in data.goals) goalDao.save(GoalEntity(g.id,g.title,g.deadline,g.createdAt,daily=true))
-            for (l in data.goalLinks) goalDao.link(GoalLinkEntity(l.taskId,l.goalId))
-            for (m in data.meters) storeMeter(m)
-            val added = data.meters.mapTo(hashSetOf()) { it.id }
-            for ((task,meter) in changes.meterLinks) if (meter !in added) goalDao.connect(MeterLink(task,meter))
-        }
-        changes
-    }
-
-    private suspend fun snapshot(): TaskBackup =
-        TaskBackup(
+        return TaskBackup(
             tasks = dao.allTasks().map { it.toModel() },
             marks = dao.allMarks().map { it.toModel() },
             goals = goalDao.allGoals().map { GoalBackup(it.id, it.title, it.deadline, it.createdAt, it.target, it.progress, it.daily) },
             meters = meterModels(),
-            schedule = dao.savedPlan()?.let { Schedule.decode(it.value) },
+            schedules = schedules,
             goalLinks = goalDao.allLinks().map { GoalLinkBackup(it.taskId, it.goalId) },
             settings = settings.export(),
         )
+    }
 
     /**
      * Merge links additively. Existing events stay untouched on this phone until a user explicitly
@@ -256,7 +331,7 @@ class TaskRepository(
                 goalDao.saveMeter(MeterEntity(m.id,m.title,m.base,m.min,m.max,m.low,m.high,m.day))
                 for (id in m.taskIds.distinct()) goalDao.connect(MeterLink(id,m.id))
             }
-            backup.schedule?.let { dao.setPlan(SavedDay(it.encode())) }
+            for (schedule in backup.schedules) dao.setPlan(schedule.row())
             for (l in backup.goalLinks) goalDao.link(GoalLinkEntity(l.taskId, l.goalId))
             tasks
         }
@@ -548,7 +623,7 @@ class TaskRepository(
             } else {
                 if (original.taskId != taskId || dao.mark(original.id)?.toModel() != original)
                     return@withTransaction false
-                // A Pydroid total belongs to the whole day. Never attach a second total to
+                // A legacy total belongs to the whole day. Never attach a second total to
                 // another completion or move a daily aggregate to a different date.
                 if (original.imported && (at != original.at || (original.seconds == null) != (seconds == null))) {
                     return@withTransaction false
@@ -620,6 +695,19 @@ class TaskRepository(
     suspend fun deleteTaskUndoable(id: String): (suspend () -> Unit)? =
         locked { deleteTreeLocked(id)?.second }
 
+    // Retain only removed entries for undo. A subsequent edit or removal of one date
+    // must not be overwritten when restoring the other dates.
+    private data class RemovedPlanEntries(
+        val day: Long,
+        val blocks: List<Block>,
+        val excluded: Set<String>,
+        val exceptions: Set<String>,
+        val hours: DayHours?,
+        val expected: ByteArray?, // null when deletion removed the row itself
+    )
+
+    private fun SavedDay.fingerprint() = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
+
     /** The same guard protects direct deletion and deletion through any ancestor. */
     private suspend fun deleteTreeLocked(id: String): Pair<Task, suspend () -> Unit>? {
         val all = dao.allTasks().map { it.toModel() }
@@ -634,8 +722,7 @@ class TaskRepository(
         val marks = dao.allMarks().filter { it.taskId in ids }
         val links = goalDao.allLinks().filter { it.taskId in ids }
         val meterLinks = goalDao.allMeterLinks().filter { it.taskId in ids }
-        val previous = dao.savedPlan()
-        val updated = previous?.let { SavedDay(Schedule.decode(it.value).withoutTasks(ids).encode()) }
+        val planChanges = mutableListOf<RemovedPlanEntries>()
         db.withTransaction {
             for (key in ids) {
                 dao.deleteMarksOf(key)
@@ -644,7 +731,27 @@ class TaskRepository(
                 dao.deleteTask(key)
             }
             cleaned.forEach { dao.upsertTask(it.toEntity()) }
-            if (updated != null && previous != updated) dao.setPlan(updated)
+            visitPlans(LocalDate.MIN.toEpochDay()) { row ->
+                val plan = row.schedule()
+                val updated = plan.withoutTasks(ids)
+                if (updated != plan) {
+                    // Do not block a future period with an orphaned day. Keep explicitly
+                    // empty days and days containing busy intervals or other task choices.
+                    val orphaned = plan.blocks.isNotEmpty() && updated.blocks.isEmpty() &&
+                        updated.busy.isEmpty() && updated.excluded.isEmpty() && updated.exceptions.isEmpty()
+                    val saved = if (orphaned) null else updated.row()
+                    if (saved == null) dao.clearPlan(row.day) else dao.setPlan(saved)
+                    planChanges += RemovedPlanEntries(
+                        row.day,
+                        plan.blocks.filter { it.id in ids },
+                        plan.excluded.intersect(ids),
+                        plan.exceptions.intersect(ids),
+                        plan.hours,
+                        saved?.fingerprint(),
+                    )
+                }
+                true
+            }
         }
         // Never mutate the calendar, AlarmManager or preferences inside the Room transaction.
         val deletedEvents = mutableSetOf<Long>()
@@ -675,8 +782,21 @@ class TaskRepository(
                             dao.upsertTask(row.copy(plan = affected.getValue(task.id).plan, revision = newRevision()).toEntity())
                         }
                     }
-                    if (previous != null && updated != previous && updated == dao.savedPlan()) {
-                        dao.setPlan(previous)
+                    for (change in planChanges) {
+                        val row = dao.plans(change.day, change.day).singleOrNull()
+                        val plan = if (change.expected == null) {
+                            if (row != null) continue
+                            Schedule(LocalDate.ofEpochDay(change.day), emptyList(), hours = change.hours)
+                        } else {
+                            if (row == null || !row.fingerprint().contentEquals(change.expected)) continue
+                            row.schedule()
+                        }
+                        val merged = plan.copy(
+                            blocks = (plan.blocks + change.blocks).sortedBy { it.start },
+                            excluded = plan.excluded + change.excluded,
+                            exceptions = plan.exceptions + change.exceptions,
+                        )
+                        dao.setPlan(merged.row())
                     }
                 }
                 restored.forEach { syncAfterCommit(it) }
@@ -759,6 +879,7 @@ class TaskRepository(
     }
 
     private companion object {
+        const val PLAN_PAGE_SIZE = 128
         const val NUDGE_SLACK_MILLIS = 60_000L
     }
 }

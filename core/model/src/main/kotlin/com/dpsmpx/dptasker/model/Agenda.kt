@@ -24,6 +24,8 @@ fun agenda(
             ?.blocksOn(today, minute, doneYesterday)
             .orEmpty()
             .filter { it.id in planned }
+            // Show the ongoing overnight block until it ends, then the new occurrence.
+            .distinctBy { it.id }
             .associateBy { it.id }
     val due = available.filter { (!it.permanent && it.date != null) || it.id in blocks }
     val ordered =

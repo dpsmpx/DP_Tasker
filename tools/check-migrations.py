@@ -1,4 +1,6 @@
 """Run after :app:kspDebugKotlin or pass release after :app:assembleRelease. Compare SQLite upgrades to fresh Room DDL."""
+from datetime import date
+import json
 import re
 import sqlite3
 import sys
@@ -24,13 +26,25 @@ def schema(db):
 
 
 assert len(schema(fresh)) == 8
+EPOCH = date(1970, 1, 1)
+PLAN = '{"day":"2032-02-29","blocks":[{"id":"a","start":1320,"end":1800,"locked":true}],"busy":[[480,540]]}'
+PLAN_DAY = (date(2032, 2, 29) - EPOCH).days
+
+
 def migrate(db, step):
     block = database.split(f'Migration({step}, {step+1}) {{', 1)[1].split('\n}', 1)[0]
-    for sql in re.findall(r'db.execSQL\("([^"]+)"\)', block):
-        db.execute(sql)
+    for sql in re.findall(r'db.execSQL\("([^"]+)"', block):
+        if step == 4 and sql.startswith('INSERT INTO day_plan'):
+            # Mirror Kotlin Schedule.decode's date extraction here. The Android emulator
+            # test exercises that code itself, including the outstanding WAL transaction.
+            for (value,) in db.execute('SELECT value FROM single_day_plan'):
+                day = (date.fromisoformat(json.loads(value)['day']) - EPOCH).days
+                db.execute(sql, (day, value))
+        else:
+            db.execute(sql)
 
 
-for version in (1, 2, 3):
+for version in (1, 2, 3, 4):
     db = sqlite3.connect(':memory:')
     db.executescript("""
         CREATE TABLE task (
@@ -55,20 +69,26 @@ for version in (1, 2, 3):
             ALTER TABLE goal ADD COLUMN progress INTEGER NOT NULL DEFAULT 0;
             UPDATE goal SET target=10, progress=3;
         """)
-    if version == 3:
+    if version >= 3:
         migrate(db, 2)
         db.executescript("""
             INSERT INTO timer(taskId,elapsed,boot,id) VALUES ('a',5730,2,1);
             INSERT INTO task_mark VALUES ('d','a',10000,60,NULL,NULL,NULL,NULL);
         """)
+        db.execute("INSERT INTO day_plan(id, value) VALUES (1, ?)", (PLAN,))
     db.execute("UPDATE task SET done=1, doneAt=10000")
+    if version == 4:
+        migrate(db, 3)
+        db.execute("UPDATE task SET revision='live',completionId='c'")
     db.commit()
     with db:
         db.execute("BEGIN")
-        for step in range(version, 4):
+        for step in range(version, 5):
             migrate(db, step)
-    assert db.execute("SELECT completionId,revision FROM task").fetchone() == (None if version == 3 else 'c', '')
-    if version == 3:
+    expected = {3: (None, ''), 4: ('c', 'live')}.get(version, ('c', ''))
+    assert db.execute("SELECT completionId,revision FROM task").fetchone() == expected
+    assert db.execute("SELECT day,value FROM day_plan").fetchall() == ([(PLAN_DAY, PLAN)] if version >= 3 else [])
+    if version >= 3:
         assert db.execute("SELECT elapsed FROM timer").fetchone() == (5730,)
         assert db.execute("SELECT COUNT(*) FROM task_mark").fetchone() == (2,)
     assert schema(db) == schema(fresh)
@@ -84,4 +104,20 @@ for version in (1, 2, 3):
     for delta in [-1] + [1] * 10:
         db.execute(update, dict(id="g", delta=delta))
     assert db.execute("SELECT title,progress FROM goal").fetchone() == ('Новое имя',10)
-    print(f'SQLite {version} -> 4 matches generated Room schema')
+    # Exercise sparse dates, both page boundaries and deletion isolated to a single date.
+    db.execute("INSERT OR REPLACE INTO day_plan VALUES (?,?)", (PLAN_DAY, PLAN))
+    days = [-1, 0] + list(range(1, 300)) + [PLAN_DAY - 1, PLAN_DAY + 1, (date(9000, 12, 31) - EPOCH).days]
+    db.executemany("INSERT INTO day_plan(day,value) VALUES (?,?)", [(day, str(day)) for day in days])
+    db.execute("UPDATE day_plan SET value='changed' WHERE day=?", (PLAN_DAY + 1,))
+    window = re.search(r'@Query\("(SELECT \* FROM day_plan WHERE day BETWEEN[^"]+)"\)', database)[1]
+    result = db.execute(window, dict(first=PLAN_DAY - 1, last=PLAN_DAY + 1)).fetchall()
+    assert result == [(PLAN_DAY - 1, str(PLAN_DAY - 1)), (PLAN_DAY, PLAN), (PLAN_DAY + 1, 'changed')]
+    db.execute("DELETE FROM day_plan WHERE day=?", (PLAN_DAY,))
+    page = re.search(r'@Query\("(SELECT \* FROM day_plan WHERE day >=[^"]+)"\)', database)[1]
+    seen = []
+    first = -1
+    while rows := db.execute(page, dict(first=first, limit=128)).fetchall():
+        seen.extend(row[0] for row in rows)
+        first = rows[-1][0] + 1
+    assert seen == days
+    print(f'SQLite {version} -> 5 matches generated Room schema, sparse dates and paging OK')

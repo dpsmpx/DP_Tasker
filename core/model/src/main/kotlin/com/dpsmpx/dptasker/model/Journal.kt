@@ -17,7 +17,7 @@ data class JournalReport(
 )
 
 /**
- * Count completions on the finishing day. Allocate elapsed time to each calendar date. Pydroid
+ * Count completions on the finishing day. Allocate elapsed time to each calendar date. Legacy daily
  * aggregates contribute to elapsed time only, never individual comparisons.
  */
 fun journalReport(

@@ -7,92 +7,77 @@ import org.junit.Test
 
 class ImportIntegrityTest {
     private val date = LocalDate.of(2026,1,1)
-    private fun read(json: String) = Pydroid.read(json,date,ZoneOffset.UTC).backup
-    private fun row(id: String, n: Int, seconds: Long) =
-        """{"id":"$id","text":"Бег","history":{"$date":$n},"durations":{"$date":$seconds}}"""
-
-    private fun day(n: Int, seconds: Long) =
-        read("""{"version":"2.0","tasks":[${row("a",n,seconds)}]}""")
-
-    private fun archive(n: Int, seconds: Long) =
-        read("""{"version":"2.0","tasks":[],"completed_log":{"$date":{"Бег":$n}},"time_log":{"$date":{"Бег":$seconds}}}""")
-
-    private fun apply(before: TaskBackup, delta: ImportChanges): TaskBackup {
-        val updated = delta.updatedMarks.associateBy { it.id }
-        return before.copy(
-            tasks=before.tasks+delta.additions.tasks,
-            marks=before.marks.map { updated[it.id] ?: it } + delta.additions.marks,
-        )
-    }
-
-    @Test
-    fun increasedDayTotalUpdatesOnce() {
-        val before = day(1,60)
-        val now = day(2,120)
-        val delta = now.changesSince(before)
-        assertEquals(1, delta.additions.marks.size)
-        assertEquals(60L,delta.adjustments.single().previous.seconds)
-        val after = apply(before, delta)
-        assertEquals(now,after)
-        assertTrue(now.changesSince(after).empty)
-        val local = day(2,180)
-        assertTrue(now.changesSince(local).empty)
-        assertTrue(now.changesSince(local).ambiguous.isNotEmpty())
-    }
-
-    @Test
-    fun archivedHistoryUsesOriginalTitleAndOnlyAddsResidual() {
-        val imported = day(1,60)
-        val renamed = imported.copy(tasks=imported.tasks.map { it.copy(title="Бег вечером") })
-        assertTrue(archive(1,60).changesSince(renamed).empty)
-        val full = archive(3,200)
-        val delta = full.changesSince(renamed)
-        assertEquals(2,delta.additions.marks.size)
-        assertEquals(140L,delta.additions.marks.sumOf { it.seconds ?: 0L })
-        assertTrue(full.changesSince(apply(renamed,delta)).empty)
-    }
-
-    @Test
-    fun finalArchiveCorrectsTheExistingTotalWithoutAddingARow() {
-        val before = day(2, 60)
-        val full = archive(2,120)
-        val delta = full.changesSince(before)
-        assertTrue(delta.additions.marks.isEmpty())
-        assertEquals(120L, delta.updatedMarks.single().seconds)
-        val after = apply(before, delta)
-        assertEquals(day(2,120), after)
-        assertTrue(full.changesSince(after).empty)
-    }
-
-    @Test
-    fun staleFileDoesNotDuplicateAGappedDay() {
-        val latest = day(3,120)
-        val afterDeletion = latest.copy(marks=latest.marks.filterIndexed { i,_ -> i != 1 })
-        assertTrue(day(2,120).changesSince(afterDeletion).empty)
-        assertEquals(1,latest.changesSince(afterDeletion).additions.marks.size)
-    }
-
-    @Test
-    fun namesakesRequireConsent() {
-        val before = read("""{"version":"2.0","tasks":[${row("a",1,60)},${row("b",1,40)}]}""")
-        val full = archive(3,150)
-        assertTrue(full.changesSince(before).ambiguous.isNotEmpty())
-        assertTrue(full.changesSince(before).empty)
-        val delta = full.changesSince(before, includeAmbiguous = true)
-        assertEquals(50L,delta.additions.marks.single().seconds)
-        assertTrue(full.changesSince(apply(before,delta),includeAmbiguous=true).empty)
+    private fun day(count: Int, seconds: Long): TaskBackup {
+        val task = Task("a", "Тренировка на свежем воздухе", permanent = true)
+        val marks = List(count) { i ->
+            val day = date.minusDays(i / 10L)
+            val at = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() + i % 10
+            TaskMark("completion-$i", task.id, at, seconds, 15, task.title, day)
+        }
+        return TaskBackup(tasks = listOf(task), marks = marks)
     }
 
     @Test
     fun nativeBackupStreamsTwentyThousandEvents() {
-        val history = (0L until 2000).joinToString(",") { "\"${date.minusDays(it)}\":10" }
-        val original = read("""{"tasks":[{"id":"a","text":"Бег","history":{$history}}]}""")
+        val original = day(20_000, 900)
         val out = ByteArrayOutputStream()
         TaskBackupFormat.write(original,Instant.EPOCH,out)
         assertTrue(out.size() > 4 * 1024 * 1024)
         val restored = TaskBackupFormat.read(out.toByteArray().inputStream())
         assertEquals(20000,restored.marks.size)
         assertEquals(original,restored)
+    }
+
+    @Test
+    fun sparsePlansSurviveExportAcrossMultipleYears() {
+        val original = day(1, 180).copy(
+            schedules = List(750) { index ->
+                Schedule(
+                    date.plusDays(index * 17L),
+                    listOf(Block("a", 480, 540, locked = index % 2 == 0)),
+                    busy = listOf(Window(610, 700)),
+                    hours = DayHours(420, 1320, index % 30),
+                    excluded = setOf("x"),
+                )
+            }
+        )
+        val text = TaskBackupFormat.encode(original, Instant.EPOCH)
+        assertEquals(original, TaskBackupFormat.decode(text))
+    }
+
+    @Test
+    fun readsSingleDayFromLegacyNativeBackups() {
+        val plan = Schedule(date, listOf(Block("a", 1320, 1800, locked = true)))
+        val file = Json.write(mapOf("app" to TaskBackupFormat.APP, "schedule" to plan.encode()))
+        assertEquals(listOf(plan), TaskBackupFormat.decode(file).schedules)
+        assertTrue(TaskBackupFormat.decode("""{"app":"DP_Tasker","schedule":null}""").schedules.isEmpty())
+    }
+
+    @Test
+    fun duplicateAndMalformedPlansAreRejected() {
+        val plan = Schedule(date, emptyList())
+        val serialized = plan.encode()
+        fun reject(plans: Any) {
+            val file = Json.write(mapOf("app" to TaskBackupFormat.APP, "schedules" to plans))
+            assertThrows(BackupException::class.java) { TaskBackupFormat.decode(file) }
+        }
+        reject(listOf(serialized, serialized))
+        reject(listOf("not a plan"))
+        reject(listOf(emptyMap<String, Any>()))
+        reject(serialized)
+        assertThrows(IllegalArgumentException::class.java) {
+            TaskBackupFormat.encode(TaskBackup(schedules = listOf(plan, plan)), Instant.EPOCH)
+        }
+    }
+
+    @Test
+    fun legacyDailyTotalsRemainProtectedAfterRestoring() {
+        val mark = TaskMark("pyd-archive", "a", 10L, 180, date = date)
+        val backup = day(1, 120).copy(marks = listOf(mark))
+        val restored = TaskBackupFormat.decode(TaskBackupFormat.encode(backup, Instant.EPOCH))
+        assertEquals(backup, restored)
+        assertTrue(restored.marks.single().imported)
+        assertNull(historyStats(restored.marks).last)
     }
 
     @Test

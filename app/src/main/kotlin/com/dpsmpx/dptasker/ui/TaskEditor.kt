@@ -21,8 +21,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,7 +34,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +76,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -146,7 +142,9 @@ private fun afterName(context: Context, days: Int?): String =
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: String? = null, permanent: Boolean = false) {
+fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: String? = null,
+    permanent: Boolean = false, initialDate: LocalDate = today, forPlan: Boolean = false,
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val repository = TaskerApp.graph(context).repository
@@ -163,13 +161,14 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     var meterIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val chosenGoals = goalIds ?: links.filter { it.taskId == task?.id }.map { it.goalId }
     val chosenMeters = meterIds ?: meterLinks.filter { it.taskId == task?.id }.map { it.meterId }
-    var planText by rememberSaveable { mutableStateOf(task?.plan?.encode()) }
+    val initialRule = if (task == null && forPlan) PlanRule() else task?.plan
+    var planText by rememberSaveable { mutableStateOf(initialRule?.encode()) }
     val plan = planText?.let(PlanRule::decode)
     var page by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf(task?.title.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(task?.note.orEmpty()) }
     var isPermanent by rememberSaveable { mutableStateOf(task?.permanent ?: permanent) }
-    var date by rememberSaveable { mutableStateOf(if (task == null) (if (permanent) null else today) else task.date) }
+    var date by rememberSaveable { mutableStateOf(if (task == null) (if (permanent) null else initialDate) else task.date) }
     var time by rememberSaveable { mutableStateOf(task?.time) }
     var reminder by rememberSaveable { mutableStateOf(task?.reminder) }
     var repeatCode by rememberSaveable { mutableStateOf(task?.repeat?.code.orEmpty()) }
@@ -218,7 +217,7 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
     var askDiscard by remember { mutableStateOf(false) }
     fun close() {
         if (title != task?.title.orEmpty() || note != task?.note.orEmpty() || goalIds != null || meterIds != null ||
-            plan != task?.plan || date != (if (task == null && !permanent) today else task?.date) ||
+            plan != initialRule || date != (if (task == null && !permanent) initialDate else task?.date) ||
             time != task?.time || reminder != task?.reminder || repeat != (task?.repeat ?: TaskRepeat.None) ||
             isPermanent != (task?.permanent ?: permanent) || difficulty != (task?.difficulty ?: TaskLevel.NONE) ||
             urgency != (task?.urgency ?: TaskLevel.NONE) || inCalendar != (task?.inCalendar ?: false) ||
@@ -402,18 +401,9 @@ fun TaskEditor(task: Task?, today: LocalDate, onDismiss: () -> Unit, parentId: S
         }
     }
     when (picking) {
-        "date" -> {
-            val state = rememberDatePickerState(initialSelectedDateMillis = (date ?: today).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-            DatePickerDialog(
-                onDismissRequest = { picking = null },
-                confirmButton = {
-                    TextButton(onClick = {
-                        state.selectedDateMillis?.let { date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-                        picking = null
-                    }) { Text(stringResource(R.string.ok)) }
-                },
-                dismissButton = { TextButton(onClick = { picking = null }) { Text(stringResource(R.string.cancel)) } },
-            ) { DatePicker(state) }
+        "date" -> PlanDatePicker(date ?: today, { picking = null }) {
+            date = it
+            picking = null
         }
         "time" -> {
             val initial = time ?: LocalTime.of(TaskRules.DAY_HOUR, 0)

@@ -88,6 +88,8 @@ fun AppRoot() {
     val start = Screen.valueOf(prefs.order.first { it !in prefs.hidden })
     var screen by rememberSaveable { mutableStateOf(start) }
     var todayMode by rememberSaveable { mutableStateOf(0) }
+    // Null follows today's date across midnight; a chosen date stays selected across tabs.
+    var planDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
     BackHandler(enabled = screen != start) { screen = start }
     Scaffold(
         topBar = { if (screen != Screen.TODAY) TopAppBar(title = { Text(screen.title) }) },
@@ -109,8 +111,13 @@ fun AppRoot() {
         Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
             tabs.SaveableStateProvider(screen.name) {
             when (screen) {
-                Screen.TODAY -> TodayScreen(snackbar, todayMode) { todayMode = it }
-                Screen.TASKS -> TasksScreen(snackbar) { todayMode = 1; screen = Screen.TODAY }
+                Screen.TODAY -> TodayScreen(snackbar, todayMode, planDate ?: today,
+                    { planDate = it.takeUnless { date -> date == today } }) { todayMode = it }
+                Screen.TASKS -> TasksScreen(snackbar) { selected ->
+                    planDate = selected.takeUnless { it == today }
+                    todayMode = 1
+                    screen = Screen.TODAY
+                }
                 Screen.STATS -> StatsScreen()
                 Screen.GOALS -> GoalsScreen(snackbar)
                 Screen.SETTINGS -> SettingsScreen()
@@ -202,7 +209,10 @@ private fun SettingsScreen() {
                 Text("Задач · ${data.tasks.size}, отметок · ${data.marks.size}, целей · ${data.goals.size}, показателей · ${data.meters.size}.\n\nЗаписи с совпадающими ID будут обновлены. Остальные останутся. \n\n$changes\n\nСобытия календаря не изменятся. Чтобы продолжить запись, включите её у нужных задач." +
                     (if (badHour) " Некорректный час сводки пропустим." else "") +
                     (if (data.settings.isEmpty()) "" else " Настройки будут восстановлены из файла.") +
-                    (if (data.schedule == null) "" else " План дня будет заменён."), Modifier.verticalScroll(rememberScrollState()))
+                    (if (data.schedules.isEmpty()) "" else
+                        "\n\nПланов по датам · ${data.schedules.size}. Планы на эти даты будут заменены, остальные сохранятся."),
+                    Modifier.verticalScroll(rememberScrollState()),
+                )
             },
             confirmButton = { TextButton(onClick = {
                 incoming = null
@@ -342,7 +352,7 @@ private fun SettingsScreen() {
             persistLater { report(graph.autoBackup.run() == true) }
         }) { Text("Создать копию сейчас") }
         TimerRecovery()
-        PydroidImport()
+        LegacySnapshot()
         }
     }
 }

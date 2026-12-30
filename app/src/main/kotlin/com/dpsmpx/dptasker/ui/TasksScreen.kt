@@ -76,7 +76,7 @@ private enum class TasksTab(val title: Int) { ALL(R.string.tasks_tab_all), PERMA
  * вверху): «Все», «Постоянные», «Доска»; поиск и сортировка; «+» — новая задача.
  */
 @Composable
-fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> Unit) {
+fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: (LocalDate) -> Unit) {
     val context = LocalContext.current
     val graph = TaskerApp.graph(context)
     // null — ещё не прочитано: список не рисуется, чтобы не мелькало «задач пока нет».
@@ -95,6 +95,8 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
     var creating by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Task?>(null) }
     val today = rememberToday()
+    var calendarDay by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    val selectedDay = calendarDay ?: today
     val now = rememberNowMillis(60_000L)
     val byTask = remember(marks) { marks.groupBy { it.taskId }.mapValues { (_, list) -> com.dpsmpx.dptasker.model.historyStats(list) } }
     val last = byTask.mapNotNull { (id, stats) -> stats.last?.let { id to it } }.toMap()
@@ -128,7 +130,7 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
                 }
             }
             if (loaded == null || loadedMarks == null) return@Column
-            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
+            if (tab != TasksTab.CALENDAR) Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceEvenly) {
                 TextButton(onClick = { random = true }) { Text("Случайная задача") }
                 TextButton(onClick = { archive = true }) { Text("Архив") }
             }
@@ -148,7 +150,10 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
             } else when (tab) {
                 TasksTab.ALL -> AllTab(found, query, allSort, last, byTask, now, today, snackbar) { editing = it }
                 TasksTab.PERMANENT -> PermanentTab(found.filter { it.permanent }, counts, permanentSort, last, byTask, now, today, snackbar) { editing = it }
-                TasksTab.CALENDAR -> CalendarTab(found, now, today, snackbar, onPlan) { editing = it }
+                TasksTab.CALENDAR -> CalendarTab(
+                    found, now, today, selectedDay, { calendarDay = it.takeUnless { day -> day == today } },
+                    counts.keys, snackbar, onPlan,
+                ) { editing = it }
                 TasksTab.BOARD -> BoardTab(found.filter { !it.done }, last, now, today) { editing = it }
             }
         }
@@ -161,7 +166,10 @@ fun TasksScreen(snackbar: SnackbarHostState, initialTab: Int = 0, onPlan: () -> 
     }
     if (archive) ArchivePage { archive=false }
     timerTask?.let { TimerPage(it,snackbar) { timerTask=null } }
-    if (creating) TaskEditor(null, today, onDismiss = { creating = false }, permanent = tab == TasksTab.PERMANENT)
+    if (creating) TaskEditor(
+        null, today, onDismiss = { creating = false }, permanent = tab == TasksTab.PERMANENT,
+        initialDate = if (tab == TasksTab.CALENDAR) selectedDay else today,
+    )
     editing?.let { task -> TaskEditor(task, today, onDismiss = { editing = null }) }
 }
 
@@ -391,6 +399,7 @@ internal fun TaskRow(
     onDone: () -> Unit,
     onOpen: () -> Unit,
     todayCount: Int? = null,
+    planLabel: String? = null,
 ) {
     var measuring by remember { mutableStateOf(false) }
     if (measuring) TimerPage(task, snackbar) { measuring = false }
@@ -436,8 +445,9 @@ internal fun TaskRow(
                 maxLines = if (density == 0) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (planLabel != null) Text(planLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             val lastAt = stats?.last
-            if (task.permanent || task.repeat != TaskRepeat.None) {
+            if (planLabel == null && (task.permanent || task.repeat != TaskRepeat.None)) {
                 val ago = if (lastAt == null) {
                     stringResource(R.string.tasks_never_done)
                 } else {

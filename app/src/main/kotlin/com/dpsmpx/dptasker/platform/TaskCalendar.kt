@@ -48,7 +48,16 @@ object TaskCalendar {
         packageName == context.packageName || description?.trimEnd()?.endsWith(MARKER) == true
 
     /** One explicit request. Only the time range is kept, never titles or descriptions. */
-    fun busyToday(context: Context, date: LocalDate, own: Set<Long>): List<Window> {
+    fun busyOn(context: Context, date: LocalDate, own: Set<Long>, untilMinute: Int): List<Window> {
+        val today = busyDay(context, date, own)
+        if (untilMinute <= 1440) return today
+        val morning = busyDay(context, date.plusDays(1), own)
+            .filter { it.start < untilMinute - 1440 }
+            .map { Window(it.start + 1440, it.end + 1440) }
+        return today + morning
+    }
+
+    private fun busyDay(context: Context, date: LocalDate, own: Set<Long>): List<Window> {
         check(context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED)
         val zone = ZoneId.systemDefault()
         val from = date.atStartOfDay(zone).toInstant().toEpochMilli()

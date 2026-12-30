@@ -15,8 +15,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
-import com.dpsmpx.dptasker.model.TaskLevel
-import com.dpsmpx.dptasker.model.TaskRepeat
+import com.dpsmpx.dptasker.model.Schedule
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -66,6 +65,8 @@ data class TaskMarkEntity(
     val byDay: String? = null,
 )
 
+data class PlanTaskRevision(val id: String, val revision: String)
+
 @Dao
 interface TaskDao {
     @Query("SELECT * FROM timer WHERE id = 1")
@@ -76,11 +77,26 @@ interface TaskDao {
     @Query("DELETE FROM timer WHERE taskId = :task")
     suspend fun clearTimer(task: String)
 
-    @Query("SELECT * FROM day_plan WHERE id=1")
-    fun schedule(): Flow<SavedDay?>
-    @Query("SELECT * FROM day_plan WHERE id=1")
-    suspend fun savedPlan(): SavedDay?
-    @Upsert suspend fun setPlan(plan: SavedDay)
+    @Query("SELECT * FROM day_plan WHERE day BETWEEN :first AND :last ORDER BY day")
+    fun observePlans(first: Long, last: Long): Flow<List<SavedDay>>
+
+    @Query("SELECT day FROM day_plan WHERE day BETWEEN :first AND :last ORDER BY day")
+    fun plannedDays(first: Long, last: Long): Flow<List<Long>>
+
+    @Query("SELECT * FROM day_plan WHERE day BETWEEN :first AND :last ORDER BY day")
+    suspend fun plans(first: Long, last: Long): List<SavedDay>
+
+    @Query("SELECT * FROM day_plan WHERE day >= :first ORDER BY day LIMIT :limit")
+    suspend fun planPage(first: Long, limit: Int): List<SavedDay>
+
+    @Upsert
+    suspend fun setPlan(plan: SavedDay)
+
+    @Query("DELETE FROM day_plan WHERE day = :day")
+    suspend fun clearPlan(day: Long)
+
+    @Query("SELECT id, revision FROM task WHERE id IN (:ids) AND archived = 0 AND done = 0 AND plan IS NOT NULL")
+    suspend fun planTaskRevisions(ids: List<String>): List<PlanTaskRevision>
 
     @Query("SELECT * FROM task ORDER BY createdAt")
     fun tasks(): Flow<List<TaskEntity>>
@@ -118,7 +134,7 @@ interface TaskDao {
     suspend fun deleteMarksOf(taskId: String)
 }
 
-@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class, MeterEntity::class, MeterLink::class, TimerEntity::class, SavedDay::class], version = 4, exportSchema = false)
+@Database(entities = [TaskEntity::class, TaskMarkEntity::class, GoalEntity::class, GoalLinkEntity::class, MeterEntity::class, MeterLink::class, TimerEntity::class, SavedDay::class], version = 5, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
     abstract fun goals(): GoalDao
@@ -128,7 +144,7 @@ abstract class TaskDatabase : RoomDatabase() {
         fun open(context: Context): TaskDatabase {
             check(context.getSystemService(android.os.UserManager::class.java).isUserUnlocked)
             val builder = Room.databaseBuilder(context, TaskDatabase::class.java, "private-tasker.db")
-                .addMigrations(ADD_GOAL_NUMBERS, ADD_PLANNING, ADD_TASK_IDENTITY)
+                .addMigrations(ADD_GOAL_NUMBERS, ADD_PLANNING, ADD_TASK_IDENTITY, INDEX_PLANS_BY_DATE)
             val device = context.createDeviceProtectedStorageContext()
             val oldName = "tasker.db"
             val old = device.getDatabasePath(oldName)
@@ -264,7 +280,9 @@ data class TimerEntity(
 }
 
 @Entity(tableName = "day_plan")
-data class SavedDay(val value: String, @PrimaryKey val id: Int = 1)
+data class SavedDay(@PrimaryKey val day: Long, val value: String) {
+    fun schedule(): Schedule = Schedule.decode(value).also { check(it.date.toEpochDay() == day) }
+}
 
 private val ADD_PLANNING = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -293,5 +311,21 @@ private val ADD_TASK_IDENTITY = object : Migration(3, 4) {
         db.execSQL("ALTER TABLE task ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
         // A missing or ambiguous match must never authorize deletion of history.
         db.execSQL("UPDATE task SET completionId = (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(id) END FROM task_mark WHERE taskId = task.id AND at = task.doneAt) WHERE done = 1")
+    }
+}
+
+private val INDEX_PLANS_BY_DATE = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE day_plan RENAME TO single_day_plan")
+        db.execSQL("CREATE TABLE day_plan (day INTEGER NOT NULL PRIMARY KEY, value TEXT NOT NULL)")
+        // The old key was always 1. Read the actual local date without requiring SQLite JSON1.
+        db.query("SELECT value FROM single_day_plan").use { cursor ->
+            while (cursor.moveToNext()) {
+                val value = cursor.getString(0)
+                val day = Schedule.decode(value).date.toEpochDay()
+                db.execSQL("INSERT INTO day_plan(day, value) VALUES(?, ?)", arrayOf(day, value))
+            }
+        }
+        db.execSQL("DROP TABLE single_day_plan")
     }
 }

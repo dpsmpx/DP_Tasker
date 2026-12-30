@@ -4,7 +4,7 @@ import java.time.*
 
 data class Window(val start: Int, val end: Int) {
     init {
-        require(start in 0..1439 && end in start + 1..start + 1440)
+        require(start in 0..2879 && end in start + 1..minOf(start + 1440, 2880))
     }
 }
 
@@ -18,6 +18,7 @@ data class PlanRule(
 ) {
     init {
         require(minutes in 1..1440 && pause in 0..1440)
+        require(windows.all { it.start < 1440 })
         require(fixed == null || fixed in 0..1439 && windows.isEmpty())
     }
 
@@ -93,7 +94,8 @@ data class Schedule(
     val exceptions: Set<String> = emptySet(),
 ) {
     init {
-        require(blocks.map { it.id }.distinct().size == blocks.size)
+        // A nightly repeat can finish in the morning and start again in the evening.
+        require(blocks.map { it.id to (it.carriedFrom != null) }.distinct().size == blocks.size)
         require(blocks.zipWithNext().all { (a, b) -> a.end <= b.start })
     }
 

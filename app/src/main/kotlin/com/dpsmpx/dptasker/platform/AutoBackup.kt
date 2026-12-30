@@ -49,7 +49,9 @@ class AutoBackup(private val context: Context, private val repository: TaskRepos
         if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return@withLock null
         val ok = try {
             val backup = repository.exportAll()
-            if (backup.tasks.isEmpty() && backup.goals.isEmpty() && backup.meters.isEmpty() && backup.marks.isEmpty()) return@withLock null
+            if (backup.tasks.isEmpty() && backup.goals.isEmpty() && backup.meters.isEmpty() &&
+                backup.marks.isEmpty() && backup.schedules.isEmpty()
+            ) return@withLock null
             write(folder, backup)
             true
         } catch (e: CancellationException) {
