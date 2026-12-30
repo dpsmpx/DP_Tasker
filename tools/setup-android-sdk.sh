@@ -1,7 +1,7 @@
 #!/bin/sh
-# Ставит Android SDK для сборки DP_Clock (docs/DEVELOPMENT/BUILD.md):
-# command-line tools, платформу и build-tools, на которые рассчитан
-# app/build.gradle.kts, и пишет sdk.dir в local.properties.
+# Подготавливает Android SDK для DP Tasker. См. docs/DEVELOPMENT.md.
+# Устанавливает инструменты и платформу для app/build.gradle.kts,
+# записывает sdk.dir в local.properties.
 #
 #   tools/setup-android-sdk.sh      SDK — в $ANDROID_HOME или ~/android-sdk
 #

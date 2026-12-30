@@ -7,7 +7,7 @@ local.properties
 # IDE
 .idea/
 *.iml
-# APK — только в ветке debug-builds (D-005)
+# Подписанные APK для установки публикуются в GitHub Releases.
 *.apk
 
 !app/debug.keystore
